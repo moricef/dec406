@@ -405,6 +405,12 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
         int synced[N_OFFSETS] = {0};
         uint8_t fallback[DESPREAD_OUTPUT_BITS];
         int have_fallback = 0;
+        /* A random word needs at most 6 repairs about once in 1000, so a
+         * phase slip can turn into a wrong but BCH-valid frame. Keep such a
+         * result aside and use it only if nothing cleaner turns up. */
+        uint8_t doubtful[DESPREAD_OUTPUT_BITS];
+        float doubtful_z = 0.0f;
+        int doubtful_nerr = 0;
 
         for (int retry = 0; retry <= 1 && rc != 0; retry++) {
             for (int oi = 0; oi < N_OFFSETS; oi++) {
@@ -434,10 +440,18 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                 DIAG("[dsss_demod] %sloop offset %d/%d z=%.0f nerr=%d\n",
                      retry ? "wide " : "standard ", offsets[oi], isps,
                      (double)sync->z_comb, nerr);
-                if (brc != 0 || (retry && nerr > 4) ||
+                if (brc != 0 ||
                     bits_degenerate(output_bits, DESPREAD_OUTPUT_BITS) ||
                     sgb_payload_is_zero(info))
                     continue;
+                if (nerr > 4) {
+                    if (!retry && (!doubtful_nerr || nerr < doubtful_nerr)) {
+                        memcpy(doubtful, output_bits, sizeof doubtful);
+                        doubtful_z = sync->z_comb;
+                        doubtful_nerr = nerr;
+                    }
+                    continue;
+                }
 
                 if (z_score) *z_score = sync->z_comb;
                 DIAG("[dsss_demod] BCH validated: boxcar offset %d/%d "
@@ -446,6 +460,14 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                 rc = 0;
                 break;
             }
+        }
+
+        if (rc != 0 && doubtful_nerr) {
+            memcpy(output_bits, doubtful, sizeof doubtful);
+            if (z_score) *z_score = doubtful_z;
+            DIAG("[dsss_demod] BCH validated: standard loop nerr=%d, "
+                 "no cleaner result\n", doubtful_nerr);
+            rc = 0;
         }
 
         if (rc != 0) {

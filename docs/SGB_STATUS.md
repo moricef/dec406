@@ -659,3 +659,20 @@ la moyenne de fréquence a été essayé : 2 SGB gagnées, 2 perdues, donc écar
 Firmin : 16 FGB sur 18, 93 SGB sur 107, aucune perte. Clé débranchée en marche :
 le programme s'arrête seul avec une erreur. Les 2 FGB en échec tombent pendant
 une série de SGB ; brouillage probable, non démontré.
+
+### 2026-12-17 — SGB : résultats douteux à 5 ou 6 corrections
+
+En direct à 21:12, une balise de test TAC 65532 a été affichée avec l'Hex ID
+`9D97FFF005902EA4C8FEFFF` (Gibraltar). La boucle normale avait sauté de phase
+et le BCH avait validé la trame fausse avec 6 corrections, avant tout essai de
+la boucle large.
+
+Un résultat à 5 ou 6 corrections est maintenant mis de côté et n'est utilisé
+que si aucun décalage, boucle large comprise, ne donne mieux. Le refuser
+d'office a été écarté : pendant cet essai, 7 trames sur 8 de ce type étaient
+justes.
+
+| Essai hors ligne | Avant | Après |
+|---|---|---|
+| 68 salves, sans bruit puis 3 niveaux de bruit | 52, 48, 42, 38 justes | identique |
+| 680 salves, phase rendue instable (8° par bit en plus) | 433 justes, 6 fausses | 436 justes, 3 fausses |
