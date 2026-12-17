@@ -584,3 +584,40 @@ Les gains de la boucle large viennent d'un seul enregistrement.
 Reste ouvert : file de décodage unique (Firmin perd des FGB pendant ces
 séries) et scanner à une seule salve à la fois (deux balises simultanées se
 masquent).
+
+### 2026-12-17 — Files de décodage séparées FGB / SGB
+
+Constat sur Firmin vers 17:37 : une SGB de test toutes les 1,1 s environ, 6 à
+8 s de décodage par échec, une seule file de 16 et un seul thread. File pleine,
+62 salves perdues depuis le démarrage dont une FGB, et une FGB décodée près de
+2 minutes après sa réception.
+
+Changement dans `src/scanner.c` : une file et un thread par génération, 16
+places SGB et 4 FGB, compteurs de pertes distincts. Un verrou couvre les
+alertes, de l'extraction du Hex ID à l'envoi. À l'arrêt, les FGB en attente
+sont décodées, les SGB en attente abandonnées et comptées à part.
+
+Rejeu en temps réel de 5 minutes de CNES, SGB ralenties à 7 s :
+
+| | Avant | Après (12 places SGB) |
+|---|---|---|
+| FGB décodées | 7/8, 1 perdue | 8/8 |
+| Attente d'une FGB | 24 à 98 s | moins de 1 s |
+| Arrêt sous charge | 86 s | 1,7 s |
+
+Avec 12 places, 10 SGB perdues contre 6 avant ; portée à 16, la file n'en perd
+plus davantage (1 contre 3 salves sur 78 s de série). ThreadSanitizer et
+AddressSanitizer : aucun accès concurrent fautif, aucune fuite.
+
+En direct, Airspy sur yagi, 20:12 à 20:24 : 24 FGB décodées sur 24, 49 SGB sur
+82, aucune perte. Le PC local décode trop vite pour remplir la file ; la
+saturation n'a été vue qu'au banc.
+
+Défaut antérieur repéré, non corrigé : dans `scanner_process()`, quand une salve
+est maintenue par le repli en puissance sans cluster détecté, `best_lo` vaut -1.
+`floor_bin[-1]` est alors lu, et un décalage nul est ajouté à la moyenne de la
+fréquence centrale.
+
+Reste ouvert : le détecteur ne suit qu'une salve à la fois. `TLS CL3` est
+rejetée toutes les 150 s avec une durée de 1,00 s, sans doute masquée par une
+SGB simultanée.

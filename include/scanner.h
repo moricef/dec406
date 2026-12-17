@@ -4,6 +4,7 @@
 #include <complex.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <pthread.h>
 
 #define SCANNER_RING_BITS 24
@@ -11,15 +12,16 @@
 #define SCANNER_RING_MASK (SCANNER_RING_SAMPLES - 1u)
 
 #define SCANNER_FFT_N 8192
-#define SCANNER_DECODE_QUEUE_CAP 16
+#define SCANNER_SGB_QUEUE_CAP 16
+#define SCANNER_FGB_QUEUE_CAP 4
 
 typedef enum {
-    SCANNER_DECODE_FGB = 1,
-    SCANNER_DECODE_SGB = 2
+    SCANNER_DECODE_FGB = 0,
+    SCANNER_DECODE_SGB = 1,
+    SCANNER_DECODE_TYPES
 } scanner_decode_type_t;
 
 typedef struct {
-    scanner_decode_type_t type;
     float complex *samples;
     size_t n_samples;
     long head_samples;
@@ -27,7 +29,24 @@ typedef struct {
     double snr_db;
 } scanner_decode_job_t;
 
+struct scanner;
+
+/* One bounded FIFO and one worker thread per beacon generation: a failing SGB
+ * takes seconds to decode and must not hold up or evict an FGB. */
 typedef struct {
+    struct scanner *scanner;
+    scanner_decode_type_t type;
+    scanner_decode_job_t jobs[SCANNER_SGB_QUEUE_CAP];
+    unsigned cap;
+    unsigned head;
+    unsigned count;
+    unsigned long drops;      /* lost because the queue was full */
+    unsigned long abandoned;  /* discarded on purpose at shutdown */
+    pthread_cond_t avail;
+    pthread_t thread;
+} scanner_decode_queue_t;
+
+typedef struct scanner {
     float complex *ring;
     uint64_t wr;
     uint32_t samp_rate;
@@ -37,16 +56,10 @@ typedef struct {
     double hann[SCANNER_FFT_N];
     double floor_bin[SCANNER_FFT_N];
     unsigned long overruns;
-    int running;
-    pthread_t decode_thread;
-    pthread_mutex_t decode_lock;
-    pthread_cond_t decode_avail;
-    scanner_decode_job_t decode_q[SCANNER_DECODE_QUEUE_CAP];
-    unsigned decode_head;
-    unsigned decode_tail;
-    unsigned decode_count;
-    unsigned long decode_drops;
-    int decode_thread_started;
+    atomic_int running;
+    pthread_mutex_t decode_lock;  /* guards every field of decode_q */
+    scanner_decode_queue_t decode_q[SCANNER_DECODE_TYPES];
+    int decode_threads;           /* workers started, in decode_q order */
 } scanner_t;
 
 int scanner_init(scanner_t *s, uint32_t samp_rate, double center_hz,
@@ -57,6 +70,8 @@ void scanner_push(scanner_t *s, const float complex *samples, size_t n);
 
 void scanner_process(scanner_t *s);
 
+/* Safe to call from any thread, and more than once, until scanner_free().
+ * Queued FGB are still decoded; queued SGB are discarded. */
 void scanner_stop(scanner_t *s);
 
 /* Block until at least `need` samples are available past `rd`, then return the

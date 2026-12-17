@@ -37,6 +37,9 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t data_avail = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
+/* scan_alert keeps static state (Hex ID buffer, repeat table, mail counter):
+ * hold this from the Hex ID extraction to the send. */
+static pthread_mutex_t alert_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void output_printf(const char *fmt, ...) {
     va_list ap;
@@ -147,22 +150,39 @@ static void wipeoff_window(float complex *samples, size_t n, uint32_t samp_rate,
     }
 }
 
-static int decode_enqueue(scanner_t *s, scanner_decode_job_t *job) {
+static const char *decode_type_name(scanner_decode_type_t type) {
+    return type == SCANNER_DECODE_SGB ? "SGB" : "FGB";
+}
+
+/* Called before copying the IQ window. The detector is the only producer, so
+ * a free slot seen here is still free in decode_enqueue(). */
+static int decode_has_room(scanner_t *s, scanner_decode_type_t type) {
+    scanner_decode_queue_t *q = &s->decode_q[type];
     pthread_mutex_lock(&s->decode_lock);
-    if (s->decode_count >= SCANNER_DECODE_QUEUE_CAP) {
-        s->decode_drops++;
-        pthread_mutex_unlock(&s->decode_lock);
-        DWARN("WARNING: decode queue full, dropping %s (%lu)\n",
-              job->type == SCANNER_DECODE_SGB ? "SGB" : "FGB",
-              s->decode_drops);
-        return -1;
-    }
-    s->decode_q[s->decode_tail] = *job;
-    s->decode_tail = (s->decode_tail + 1u) % SCANNER_DECODE_QUEUE_CAP;
-    s->decode_count++;
-    pthread_cond_signal(&s->decode_avail);
+    int room = q->count < q->cap;
+    unsigned long drops = room ? q->drops : ++q->drops;
     pthread_mutex_unlock(&s->decode_lock);
-    return 0;
+    if (!room)
+        DWARN("WARNING: %s decode queue full, dropping burst (%lu)\n",
+              decode_type_name(type), drops);
+    return room;
+}
+
+/* Takes ownership of job->samples. */
+static void decode_enqueue(scanner_t *s, scanner_decode_type_t type,
+                           const scanner_decode_job_t *job) {
+    scanner_decode_queue_t *q = &s->decode_q[type];
+    pthread_mutex_lock(&s->decode_lock);
+    int accept = s->running && q->count < q->cap;
+    if (accept) {
+        q->jobs[(q->head + q->count) % q->cap] = *job;
+        q->count++;
+        pthread_cond_signal(&q->avail);
+    } else {
+        q->abandoned++;
+    }
+    pthread_mutex_unlock(&s->decode_lock);
+    if (!accept) free(job->samples);
 }
 
 static void queue_sgb(scanner_t *s, uint64_t start, uint64_t len,
@@ -181,6 +201,7 @@ static void queue_sgb(scanner_t *s, uint64_t start, uint64_t len,
         return;
     }
     if (ext_start + ext_len > wr) ext_len = wr - ext_start;
+    if (!decode_has_room(s, SCANNER_DECODE_SGB)) return;
 
     float complex *win = malloc((size_t)ext_len * sizeof(float complex));
     if (!win) { DWARN("WARNING: SGB alloc failed\n"); return; }
@@ -189,15 +210,13 @@ static void queue_sgb(scanner_t *s, uint64_t start, uint64_t len,
         win[i] = s->ring[(ext_start + i) & SCANNER_RING_MASK];
 
     scanner_decode_job_t job = {
-        .type = SCANNER_DECODE_SGB,
         .samples = win,
         .n_samples = (size_t)ext_len,
         .head_samples = 0,
         .offset_hz = offset_hz,
         .snr_db = snr_db,
     };
-    if (decode_enqueue(s, &job) < 0)
-        free(win);
+    decode_enqueue(s, SCANNER_DECODE_SGB, &job);
 }
 
 static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
@@ -234,6 +253,7 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         int is_real = (prn_mode == DESPREAD_PRN_NORMAL &&
                        body && strstr(body, "Test Protocol: Normal Operation"));
+        pthread_mutex_lock(&alert_lock);
         const char *hex_id = scan_alert_extract_hex_id(body);
         int is_repeat = scan_alert_is_repeat(hex_id);
         if (body && (scan_alert_test_mode() ||
@@ -241,6 +261,7 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
                       scan_alert_channel_allows(freq_mhz, body))))
             scan_alert_send("SGB", freq_mhz, job->snr_db, bits,
                             DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS, body);
+        pthread_mutex_unlock(&alert_lock);
         free(body);
     } else {
         output_printf("  SGB burst — decode failed (z=%.1f)\n", z);
@@ -278,6 +299,7 @@ static void queue_fgb(scanner_t *s, uint64_t start, uint64_t len,
         return;
     }
     if (ext_start + ext_len > wr) ext_len = wr - ext_start;
+    if (!decode_has_room(s, SCANNER_DECODE_FGB)) return;
 
     float complex *win = malloc((size_t)ext_len * sizeof(float complex));
     if (!win) { DWARN("WARNING: FGB alloc failed\n"); return; }
@@ -286,15 +308,13 @@ static void queue_fgb(scanner_t *s, uint64_t start, uint64_t len,
         win[i] = s->ring[(ext_start + i) & SCANNER_RING_MASK];
 
     scanner_decode_job_t job = {
-        .type = SCANNER_DECODE_FGB,
         .samples = win,
         .n_samples = (size_t)ext_len,
         .head_samples = (long)head,
         .offset_hz = offset_hz,
         .snr_db = snr_db,
     };
-    if (decode_enqueue(s, &job) < 0)
-        free(win);
+    decode_enqueue(s, SCANNER_DECODE_FGB, &job);
 }
 
 static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
@@ -309,6 +329,7 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
         char *body = capture_decode(decode_1g, bits, frame_length);
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         int is_orb = (body && strstr(body, "Identification: Orbitography"));
+        pthread_mutex_lock(&alert_lock);
         const char *hex_id = scan_alert_extract_hex_id(body);
         int is_repeat = scan_alert_is_repeat(hex_id);
         int is_id_na = (body && strstr(body, "ID-NOT-AVAIL"));
@@ -320,6 +341,7 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
                       is_repeat && scan_alert_channel_allows(freq_mhz, body))))
             scan_alert_send("FGB", freq_mhz, job->snr_db, bits, frame_length,
                             body);
+        pthread_mutex_unlock(&alert_lock);
         free(body);
     } else if (rc == -2) {
         output_printf("  FGB burst — BCH FAIL\n");
@@ -329,23 +351,37 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
     output_printf("\n");
 }
 
+/* Discard everything queued. Caller holds decode_lock. */
+static void decode_abandon(scanner_decode_queue_t *q) {
+    while (q->count > 0) {
+        free(q->jobs[q->head].samples);
+        q->head = (q->head + 1u) % q->cap;
+        q->count--;
+        q->abandoned++;
+    }
+}
+
 static void *decode_worker_main(void *arg) {
-    scanner_t *s = (scanner_t *)arg;
+    scanner_decode_queue_t *q = arg;
+    scanner_t *s = q->scanner;
 
     for (;;) {
         pthread_mutex_lock(&s->decode_lock);
-        while (s->running && s->decode_count == 0)
-            pthread_cond_wait(&s->decode_avail, &s->decode_lock);
-        if (!s->running && s->decode_count == 0) {
+        while (s->running && q->count == 0)
+            pthread_cond_wait(&q->avail, &s->decode_lock);
+        /* At shutdown, finish the quick FGB but not a backlog of SGB. */
+        if (!s->running && q->type == SCANNER_DECODE_SGB)
+            decode_abandon(q);
+        if (q->count == 0) {
             pthread_mutex_unlock(&s->decode_lock);
             break;
         }
-        scanner_decode_job_t job = s->decode_q[s->decode_head];
-        s->decode_head = (s->decode_head + 1u) % SCANNER_DECODE_QUEUE_CAP;
-        s->decode_count--;
+        scanner_decode_job_t job = q->jobs[q->head];
+        q->head = (q->head + 1u) % q->cap;
+        q->count--;
         pthread_mutex_unlock(&s->decode_lock);
 
-        if (job.type == SCANNER_DECODE_SGB)
+        if (q->type == SCANNER_DECODE_SGB)
             decode_sgb_window(s, &job);
         else
             decode_fgb_window(s, &job);
@@ -435,50 +471,52 @@ int scanner_init(scanner_t *s, uint32_t samp_rate, double center_hz,
     if (!s->ring) return -1;
     memset(s->ring, 0, (size_t)SCANNER_RING_SAMPLES * sizeof(float complex));
 
+    for (int k = 0; k < SCANNER_FFT_N; k++)
+        s->hann[k] = 0.5 - 0.5 * cos(2.0 * M_PI * k / (SCANNER_FFT_N - 1));
+
     if (pthread_mutex_init(&s->decode_lock, NULL) != 0) {
         free(s->ring);
         s->ring = NULL;
         return -1;
     }
-    if (pthread_cond_init(&s->decode_avail, NULL) != 0) {
-        pthread_mutex_destroy(&s->decode_lock);
-        free(s->ring);
-        s->ring = NULL;
-        return -1;
+    static const unsigned caps[SCANNER_DECODE_TYPES] = {
+        [SCANNER_DECODE_FGB] = SCANNER_FGB_QUEUE_CAP,
+        [SCANNER_DECODE_SGB] = SCANNER_SGB_QUEUE_CAP,
+    };
+    for (int i = 0; i < SCANNER_DECODE_TYPES; i++) {
+        scanner_decode_queue_t *q = &s->decode_q[i];
+        q->scanner = s;
+        q->type = (scanner_decode_type_t)i;
+        q->cap = caps[i];
+        if (pthread_cond_init(&q->avail, NULL) != 0) {
+            scanner_free(s);
+            return -1;
+        }
+        if (pthread_create(&q->thread, NULL, decode_worker_main, q) != 0) {
+            pthread_cond_destroy(&q->avail);
+            scanner_free(s);
+            return -1;
+        }
+        s->decode_threads++;
     }
-    if (pthread_create(&s->decode_thread, NULL, decode_worker_main, s) != 0) {
-        pthread_cond_destroy(&s->decode_avail);
-        pthread_mutex_destroy(&s->decode_lock);
-        free(s->ring);
-        s->ring = NULL;
-        return -1;
-    }
-    s->decode_thread_started = 1;
-
-    for (int k = 0; k < SCANNER_FFT_N; k++)
-        s->hann[k] = 0.5 - 0.5 * cos(2.0 * M_PI * k / (SCANNER_FFT_N - 1));
 
     return 0;
 }
 
 void scanner_free(scanner_t *s) {
     scanner_stop(s);
-    if (s->decode_thread_started) {
-        pthread_join(s->decode_thread, NULL);
-        s->decode_thread_started = 0;
+    for (int i = 0; i < s->decode_threads; i++) {
+        scanner_decode_queue_t *q = &s->decode_q[i];
+        pthread_join(q->thread, NULL);
+        pthread_cond_destroy(&q->avail);
+        if (q->abandoned > 0)
+            DWARN("stopped with %lu queued %s discarded\n",
+                  q->abandoned, decode_type_name(q->type));
     }
-    pthread_mutex_lock(&s->decode_lock);
-    while (s->decode_count > 0) {
-        scanner_decode_job_t *job = &s->decode_q[s->decode_head];
-        free(job->samples);
-        memset(job, 0, sizeof(*job));
-        s->decode_head = (s->decode_head + 1u) % SCANNER_DECODE_QUEUE_CAP;
-        s->decode_count--;
-    }
-    pthread_mutex_unlock(&s->decode_lock);
-    pthread_cond_destroy(&s->decode_avail);
+    s->decode_threads = 0;
     pthread_mutex_destroy(&s->decode_lock);
-    if (s->ring) { free(s->ring); s->ring = NULL; }
+    free(s->ring);
+    s->ring = NULL;
 }
 
 void scanner_push(scanner_t *s, const float complex *samples, size_t n) {
@@ -492,12 +530,13 @@ void scanner_push(scanner_t *s, const float complex *samples, size_t n) {
 }
 
 void scanner_stop(scanner_t *s) {
-    s->running = 0;
+    if (!atomic_exchange(&s->running, 0)) return;
     pthread_mutex_lock(&lock);
     pthread_cond_broadcast(&data_avail);
     pthread_mutex_unlock(&lock);
     pthread_mutex_lock(&s->decode_lock);
-    pthread_cond_broadcast(&s->decode_avail);
+    for (int i = 0; i < s->decode_threads; i++)
+        pthread_cond_broadcast(&s->decode_q[i].avail);
     pthread_mutex_unlock(&s->decode_lock);
 }
 
@@ -692,10 +731,14 @@ void scanner_process(scanner_t *s) {
             last_beat = now;
             double fl = 0.0;
             for (int k = 0; k < SCANNER_FFT_N; k++) fl += s->floor_bin[k];
+            pthread_mutex_lock(&s->decode_lock);
+            unsigned long fgb_drops = s->decode_q[SCANNER_DECODE_FGB].drops;
+            unsigned long sgb_drops = s->decode_q[SCANNER_DECODE_SGB].drops;
+            pthread_mutex_unlock(&s->decode_lock);
             DIAG("[%s] monitoring — mean noise floor %.2e, overruns %lu, "
-                 "decode drops %lu\n",
+                 "decode drops FGB %lu SGB %lu\n",
                  timestr(now), fl / SCANNER_FFT_N, s->overruns,
-                 s->decode_drops);
+                 fgb_drops, sgb_drops);
         }
     }
 }
