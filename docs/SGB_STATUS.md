@@ -534,3 +534,34 @@ corrects.
 Correction appliquée : faire retourner explicitement par `decode_position()`
 si une position est disponible, reconnaître la sentinelle observée, et éviter
 les warnings de validation sur une position absente.
+
+### 2026-12-17 — FGB : fréquence de porteuse et calage de bits
+
+Symptôme : maquette FGB dsPIC (431,975 MHz) décodée à 5 trames justes sur 34
+en direct, plus 2 fausses trames affichées comme valides. Échecs typiques :
+`preamble=15/15 fsync=9/9` puis `BCH FAIL`. Démodulées séparément, 57 salves
+enregistrées sur 57 sont justes au bit près : le signal est bon.
+
+Deux causes isolées dans `src/fgb_iq_demod.c` :
+
+1. `estimate_cw_freq()` moyennait l'angle des produits entre échantillons
+   voisins, sans pondération. Une fenêtre ouverte avant la salve, ou une
+   porteuse faible, faussait l'estimation de dizaines de Hz et la boucle de
+   Costas décrochait. Remplacé par le pic du spectre de la porteuse
+   (±1000 Hz, pas de 2 Hz, interpolation parabolique).
+2. À score de synchro égal (9/9), le premier calage trouvé était gardé, parfois
+   décalé d'un demi-bit. Le candidat de plus grande énergie est maintenant
+   retenu.
+
+| Essai | Avant | Après |
+|---|---|---|
+| Maquette en direct, Airspy gain 20 | 5/34, 2 fausses | 35/35 |
+| CNES en direct, 5 à 22 dB | non mesuré | 16/16 |
+| Maquette, 57 salves enregistrées | 41 | 54 |
+| Début de salve décalé de -30 ms, 18 salves | 2 | 16 |
+
+Données affichées fausses et corrigées : `TLS CL3` (`0E1A1EC593` devient
+`0E5A1EC5B3`) et capture du 4 juillet (09:07:30 devient 09:17:30 UTC).
+
+Essayé et écarté : somme pondérée des produits entre échantillons, qui perdait
+2 trames CNES. Non testé : signaux très faibles (1544 MHz).

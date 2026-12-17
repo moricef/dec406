@@ -153,24 +153,39 @@ static float complex manchester_symbol(const float complex *iq, long start,
     return s1 - s2;
 }
 
-/* Estimate residual carrier frequency from CW phase slope (sample-level).
- * Nyquist sample rate / 2 — no aliasing for offsets up to fs/2. */
+/* Estimate the residual carrier frequency as the peak of the CW spectrum
+ * (maximum-likelihood for a tone in white noise), refined by parabolic
+ * interpolation. A phase-slope average gives noise samples the same weight as
+ * the carrier: a window opening a few ms before the burst, or a weak carrier,
+ * puts it off by tens of Hz and the Costas loop then slips. */
+#define CW_FREQ_SPAN_HZ  1000.0
+#define CW_FREQ_STEP_HZ  2.0
 static double estimate_cw_freq(const float complex *iq, long cw_start,
                                 int half, double bit_prd, long cw_len,
                                 int samp_rate, int diag) {
-    (void)half; (void)bit_prd;
+    (void)half; (void)bit_prd; (void)diag;
     if (cw_len < 2) return 0.0;
-    double sum = 0.0;
-    long count = 0;
-    for (long i = 1; i < cw_len; i++) {
-        float complex cross = iq[cw_start + i] * conjf(iq[cw_start + i - 1]);
-        sum += cargf(cross);
-        count++;
+    int nb = (int)(2.0 * CW_FREQ_SPAN_HZ / CW_FREQ_STEP_HZ) + 1;
+    double best = -1.0, prev = 0.0, left = 0.0, right = 0.0;
+    int best_k = -1;
+    for (int k = 0; k < nb; k++) {
+        double f = -CW_FREQ_SPAN_HZ + k * CW_FREQ_STEP_HZ;
+        double complex rot = cexp(-I * 2.0 * M_PI * f / samp_rate);
+        double complex w = 1.0, acc = 0.0;
+        for (long i = 0; i < cw_len; i++) {
+            acc += iq[cw_start + i] * w;
+            w *= rot;
+        }
+        double m = cabs(acc);
+        if (best_k == k - 1 && best_k >= 0) right = m;
+        if (m > best) { best = m; best_k = k; left = prev; right = 0.0; }
+        prev = m;
     }
-    if (count == 0) return 0.0;
-    double dphi_avg = sum / count;
-    double freq_hz = dphi_avg / (2.0 * M_PI) * samp_rate;
-    DIAG("[fgb_iq] CW freq est: %.1f Hz (n=%ld)\n", freq_hz, count);
+    double freq_hz = -CW_FREQ_SPAN_HZ + best_k * CW_FREQ_STEP_HZ;
+    double den = left - 2.0 * best + right;
+    if (best_k > 0 && best_k < nb - 1 && fabs(den) > 1e-12)
+        freq_hz += 0.5 * (left - right) / den * CW_FREQ_STEP_HZ;
+    DIAG("[fgb_iq] CW freq est: %.1f Hz (n=%ld)\n", freq_hz, cw_len);
     return freq_hz;
 }
 
@@ -609,6 +624,7 @@ int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
     int  best_fs_score = -1;
     int  best_flip = 0;
     float best_soft[FGB_LONG_BITS];
+    float best_energy = -1.0f;
 
     float try_phases[4] = {0.0f, 0.785398f, 1.570796f, 2.356194f};
     float best_init_phase = 0.785398f;
@@ -622,11 +638,13 @@ int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
             float phase = try_phases[ph], integrator = 0.0f;
             float costas_alpha = 0.10f, costas_beta = 0.0005f;
             uint8_t try_bits[FGB_LONG_BITS];
+            float energy = 0.0f;
             for (int b = 0; b < FGB_LONG_BITS; b++) {
                 long pos = try_bit0 + (long)(b * bit_prd + 0.5);
                 float complex sym = manchester_symbol(wiq, pos, half_bit);
                 float s = costas_step(sym, &phase, &integrator, costas_alpha, costas_beta);
                 try_bits[b] = (s > 0.0f) ? 1 : 0;
+                energy += fabsf(s);
             }
 
             /* Score frame sync (try both polarities) */
@@ -646,8 +664,10 @@ int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
                 DIAG("[fgb_iq] off=%+3d ph=%d° bit0=%ld fs=%d/%d\n",
                         try_off, ph * 45, try_bit0 + w0, score, FSYNC_LEN);
 
-            if (score > best_fs_score) {
+            if (score > best_fs_score ||
+                (score == best_fs_score && energy > best_energy)) {
                 best_fs_score = score;
+                best_energy = energy;
                 best_bit0 = try_bit0;
                 best_flip = flip;
                 best_init_phase = try_phases[ph];
