@@ -621,3 +621,19 @@ fréquence centrale.
 Reste ouvert : le détecteur ne suit qu'une salve à la fois. `TLS CL3` est
 rejetée toutes les 150 s avec une durée de 1,00 s, sans doute masquée par une
 SGB simultanée.
+
+### 2026-12-17 — Corrections issues de la contre-expertise Codex
+
+**Fréquence FGB.** La recherche limitée à ±1000 Hz perdait toutes les trames
+au-delà (0/18 à 1200 Hz, contre 16/18 sans décalage). Plage portée à ±4000 Hz,
+pas grossier de 5 Hz puis affinage parabolique. Résultat : 16/18 jusqu'à
+±3500 Hz ; à ±3900 Hz aucune version ne décode.
+
+Signaux synthétiques, 200 par niveau, trames justes :
+
+| Écart type du bruit | `b811499` | Actuel |
+|---|---|---|
+| 0,45 | 53 | 200 |
+| 0,8 | 7 | 194 |
+| 1,4 | 1 | 141 |
+| 2,0 | 0 | 59 |

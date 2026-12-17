@@ -153,38 +153,52 @@ static float complex manchester_symbol(const float complex *iq, long start,
     return s1 - s2;
 }
 
+/* Magnitude of the spectrum of iq[0..n) at frequency f. */
+static double tone_magnitude(const float complex *iq, long n, double f,
+                             int samp_rate) {
+    double complex rot = cexp(-I * 2.0 * M_PI * f / samp_rate);
+    double complex w = 1.0, acc = 0.0;
+    for (long i = 0; i < n; i++) {
+        acc += iq[i] * w;
+        w *= rot;
+    }
+    return cabs(acc);
+}
+
 /* Estimate the residual carrier frequency as the peak of the CW spectrum
- * (maximum-likelihood for a tone in white noise), refined by parabolic
- * interpolation. A phase-slope average gives noise samples the same weight as
- * the carrier: a window opening a few ms before the burst, or a weak carrier,
- * puts it off by tens of Hz and the Costas loop then slips. */
-#define CW_FREQ_SPAN_HZ  1000.0
-#define CW_FREQ_STEP_HZ  2.0
+ * (maximum-likelihood for a tone in white noise). A phase-slope average gives
+ * noise samples the same weight as the carrier: a window opening a few ms
+ * before the burst, or a weak carrier, puts it off by tens of Hz and the
+ * Costas loop then slips.
+ * The span covers most of the decimated band, since nothing bounds the
+ * centring error of the caller. The coarse step stays well inside the main
+ * lobe (nulls at +/-12.5 Hz for an 80 ms window). */
+#define CW_FREQ_SPAN_HZ    4000.0
+#define CW_FREQ_COARSE_HZ  5.0
 static double estimate_cw_freq(const float complex *iq, long cw_start,
                                 int half, double bit_prd, long cw_len,
                                 int samp_rate, int diag) {
     (void)half; (void)bit_prd; (void)diag;
     if (cw_len < 2) return 0.0;
-    int nb = (int)(2.0 * CW_FREQ_SPAN_HZ / CW_FREQ_STEP_HZ) + 1;
-    double best = -1.0, prev = 0.0, left = 0.0, right = 0.0;
-    int best_k = -1;
+    const float complex *cw = iq + cw_start;
+    double best = -1.0, freq_hz = 0.0;
+    int nb = (int)(2.0 * CW_FREQ_SPAN_HZ / CW_FREQ_COARSE_HZ) + 1;
     for (int k = 0; k < nb; k++) {
-        double f = -CW_FREQ_SPAN_HZ + k * CW_FREQ_STEP_HZ;
-        double complex rot = cexp(-I * 2.0 * M_PI * f / samp_rate);
-        double complex w = 1.0, acc = 0.0;
-        for (long i = 0; i < cw_len; i++) {
-            acc += iq[cw_start + i] * w;
-            w *= rot;
-        }
-        double m = cabs(acc);
-        if (best_k == k - 1 && best_k >= 0) right = m;
-        if (m > best) { best = m; best_k = k; left = prev; right = 0.0; }
-        prev = m;
+        double f = -CW_FREQ_SPAN_HZ + k * CW_FREQ_COARSE_HZ;
+        double m = tone_magnitude(cw, cw_len, f, samp_rate);
+        if (m > best) { best = m; freq_hz = f; }
     }
-    double freq_hz = -CW_FREQ_SPAN_HZ + best_k * CW_FREQ_STEP_HZ;
-    double den = left - 2.0 * best + right;
-    if (best_k > 0 && best_k < nb - 1 && fabs(den) > 1e-12)
-        freq_hz += 0.5 * (left - right) / den * CW_FREQ_STEP_HZ;
+    /* Parabolic refinement, halving the spacing around the running peak. */
+    for (double h = CW_FREQ_COARSE_HZ / 2.0; h > 0.5; h /= 2.0) {
+        double l = tone_magnitude(cw, cw_len, freq_hz - h, samp_rate);
+        double c = tone_magnitude(cw, cw_len, freq_hz, samp_rate);
+        double r = tone_magnitude(cw, cw_len, freq_hz + h, samp_rate);
+        double den = l - 2.0 * c + r;
+        double d = (den < 0.0) ? 0.5 * (l - r) / den : 0.0;
+        if (d > 1.0) d = 1.0;
+        if (d < -1.0) d = -1.0;
+        freq_hz += d * h;
+    }
     DIAG("[fgb_iq] CW freq est: %.1f Hz (n=%ld)\n", freq_hz, cw_len);
     return freq_hz;
 }
