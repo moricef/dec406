@@ -637,3 +637,25 @@ Signaux synthétiques, 200 par niveau, trames justes :
 | 0,8 | 7 | 194 |
 | 1,4 | 1 | 141 |
 | 2,0 | 0 | 59 |
+
+**Panne du récepteur.** `dec406_scan` n'attendait que le signal d'arrêt : après
+une erreur RTL-SDR, le processus restait lancé sans rien recevoir et systemd ne
+le relançait pas. Il s'arrête maintenant avec le code 1, de même si le thread de
+détection ne démarre pas. Vérifié avec une fausse librtlsdr renvoyant -5.
+L'Airspy ne signale pas sa déconnexion : cas non couvert.
+
+**Tampon IQ.** Après débordement, la lecture repartait de la zone en cours de
+réécriture (2 courses vues par ThreadSanitizer). Une marge d'un huitième du
+tampon est gardée et la lecture repart du milieu. Surcharge forcée : 0 course.
+
+**Affichage.** `stopped` est imprimé après la fin des décodeurs, qui redirigent
+stdout. L'en-tête SGB et sa trame sont écrits sous le même verrou.
+
+**Lecture de `floor_bin[-1]`** supprimée, sans autre changement : détection
+identique sur 300 s de CNES (74 événements). Ne plus ajouter de décalage nul à
+la moyenne de fréquence a été essayé : 2 SGB gagnées, 2 perdues, donc écarté.
+
+**Essai en direct, 21:06 à 21:16**, RTL-SDR en gain automatique comme sur
+Firmin : 16 FGB sur 18, 93 SGB sur 107, aucune perte. Clé débranchée en marche :
+le programme s'arrête seul avec une erreur. Les 2 FGB en échec tombent pendant
+une série de SGB ; brouillage probable, non démontré.

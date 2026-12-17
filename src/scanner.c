@@ -41,6 +41,10 @@ static pthread_mutex_t output_lock = PTHREAD_MUTEX_INITIALIZER;
  * hold this from the Hex ID extraction to the send. */
 static pthread_mutex_t alert_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static int ring_lost(uint64_t start, uint64_t wr) {
+    return wr - start > SCANNER_RING_SAMPLES - SCANNER_RING_GUARD;
+}
+
 static void output_printf(const char *fmt, ...) {
     va_list ap;
     pthread_mutex_lock(&output_lock);
@@ -94,8 +98,12 @@ static void fft(float complex *x, int n) {
 }
 
 typedef void (*decode_print_fn)(const uint8_t *, int);
-static char *capture_decode(decode_print_fn fn, const uint8_t *bits, int n) {
+/* Prints header then the decoded frame without letting the other worker print
+ * in between. Returns the frame text, without the header. */
+static char *capture_decode(const char *header, decode_print_fn fn,
+                            const uint8_t *bits, int n) {
     pthread_mutex_lock(&output_lock);
+    fputs(header, stdout);
     fflush(stdout);
     FILE *tmp = tmpfile();
     if (!tmp) {
@@ -196,7 +204,7 @@ static void queue_sgb(scanner_t *s, uint64_t start, uint64_t len,
     pthread_mutex_lock(&lock);
     uint64_t wr = s->wr;
     pthread_mutex_unlock(&lock);
-    if (ext_start + SCANNER_RING_SAMPLES <= wr) {
+    if (ring_lost(ext_start, wr)) {
         DWARN("WARNING: SGB window overwritten\n");
         return;
     }
@@ -245,10 +253,12 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
                 output_printf("  dumped %s\n", path);
             }
         }
-        output_printf("  --- SGB frame decoded (z=%.1f, PRN=%s) ---\n",
-                      z, despread_prn_mode_name(prn_mode));
+        char header[96];
+        snprintf(header, sizeof header,
+                 "  --- SGB frame decoded (z=%.1f, PRN=%s) ---\n",
+                 z, despread_prn_mode_name(prn_mode));
         decode_2g_set_frame_mode(prn_mode == DESPREAD_PRN_SELF_TEST);
-        char *body = capture_decode(decode_beacon, bits,
+        char *body = capture_decode(header, decode_beacon, bits,
                                     DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS);
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         int is_real = (prn_mode == DESPREAD_PRN_NORMAL &&
@@ -294,7 +304,7 @@ static void queue_fgb(scanner_t *s, uint64_t start, uint64_t len,
     pthread_mutex_lock(&lock);
     uint64_t wr = s->wr;
     pthread_mutex_unlock(&lock);
-    if (ext_start + SCANNER_RING_SAMPLES <= wr) {
+    if (ring_lost(ext_start, wr)) {
         DWARN("WARNING: FGB window overwritten\n");
         return;
     }
@@ -326,7 +336,7 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
                            job->head_samples, bits, &frame_length);
 
     if (rc == 0) {
-        char *body = capture_decode(decode_1g, bits, frame_length);
+        char *body = capture_decode("", decode_1g, bits, frame_length);
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         int is_orb = (body && strstr(body, "Identification: Orbitography"));
         pthread_mutex_lock(&alert_lock);
@@ -399,7 +409,7 @@ static int measure_burst(scanner_t *s, uint64_t start, uint64_t len,
     pthread_mutex_lock(&lock);
     uint64_t wr = s->wr;
     pthread_mutex_unlock(&lock);
-    if (start + SCANNER_RING_SAMPLES <= wr) return 0;
+    if (ring_lost(start, wr)) return 0;
 
     for (int k = 0; k < SCANNER_FFT_N; k++) spec[k] = 0.0;
 
@@ -570,14 +580,14 @@ void scanner_process(scanner_t *s) {
         pthread_mutex_lock(&lock);
         while (s->running && (s->wr - rd) < SCANNER_FFT_N)
             pthread_cond_wait(&data_avail, &lock);
-        uint64_t avail = s->wr - rd;
+        uint64_t wr = s->wr;
         pthread_mutex_unlock(&lock);
-        if (avail < SCANNER_FFT_N) break;
+        if (wr - rd < SCANNER_FFT_N) break;
 
-        if (avail > SCANNER_RING_SAMPLES) {
+        if (ring_lost(rd, wr)) {
             s->overruns++;
             DWARN("WARNING: ring overrun (%lu)\n", s->overruns);
-            rd = s->wr - SCANNER_RING_SAMPLES;
+            rd = wr - SCANNER_RING_SAMPLES / 2;
             state = 0; above = 0;
         }
 
@@ -678,7 +688,8 @@ void scanner_process(scanner_t *s) {
                 bcenter_sum += off; bcenter_n++;
                 burst_center = bcenter_sum / bcenter_n;
                 double fl = 0.0;
-                for (int k = best_lo; k <= best_hi; k++) fl += s->floor_bin[k];
+                for (int k = best_lo; have && k <= best_hi; k++)
+                    fl += s->floor_bin[k];
                 if (fl > 0.0) {
                     double snr = 10.0 * log10(best_pwr / fl);
                     if (snr > bsnr) bsnr = snr;

@@ -27,6 +27,11 @@
 static volatile sig_atomic_t running = 1;
 static void on_sigint(int s) { (void)s; running = 0; }
 
+static void *process_main(void *arg) {
+    scanner_process((scanner_t *)arg);
+    return NULL;
+}
+
 static double parse_freq(const char *s) {
     char *end;
     double v = strtod(s, &end);
@@ -195,17 +200,24 @@ int main(int argc, char **argv) {
     }
 
     pthread_t proc_t;
-    pthread_create(&proc_t, NULL, (void *(*)(void *))scanner_process, &scanner);
+    int proc_started = pthread_create(&proc_t, NULL, process_main, &scanner) == 0;
+    if (!proc_started)
+        DERR("ERROR: cannot start the detection thread\n");
 
-    while (running) usleep(100000);
+    /* A backend that loses its receiver stops the scanner by itself. */
+    while (proc_started && running && scanner.running) usleep(100000);
+    int failed = running != 0;
+    if (failed && proc_started)
+        DERR("ERROR: the receiver stopped unexpectedly\n");
 
     scanner_stop(&scanner);
     ops->stop(backend);
-    pthread_join(proc_t, NULL);
+    if (proc_started) pthread_join(proc_t, NULL);
 
     ops->close(backend);
-    printf("\nstopped — %lu ring overrun(s)\n", scanner.overruns);
+    /* Joins the decoders, which redirect stdout while they print a frame. */
     scanner_free(&scanner);
+    printf("\nstopped — %lu ring overrun(s)\n", scanner.overruns);
 
-    return 0;
+    return failed ? 1 : 0;
 }

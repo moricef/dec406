@@ -10,6 +10,10 @@
 #define SCANNER_RING_BITS 24
 #define SCANNER_RING_SAMPLES (1u << SCANNER_RING_BITS)
 #define SCANNER_RING_MASK (SCANNER_RING_SAMPLES - 1u)
+/* The oldest part of the ring is about to be overwritten by scanner_push():
+ * never start reading there. Over 0.6 s at 3 MS/s, against a few tens of ms
+ * to copy the longest window. */
+#define SCANNER_RING_GUARD (SCANNER_RING_SAMPLES / 8u)
 
 #define SCANNER_FFT_N 8192
 #define SCANNER_SGB_QUEUE_CAP 16
