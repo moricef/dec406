@@ -121,14 +121,22 @@ int despread_sync_mode(const float complex *samples, int num_chips,
  * freq_init : initial freq_per_bit value (rad/bit).
  * freq_locked : if true, beta=0 (no adaptation of freq_per_bit).
  *
+ * alpha, beta : loop gains; 0 selects the defaults (0.04 / 0.01).
+ *
  * Use DESPREAD_PLL_DEFAULT for normal operation.
  */
 typedef struct {
     float freq_init;
     int   freq_locked;
+    float alpha;
+    float beta;
 } despread_pll_cfg_t;
 
-#define DESPREAD_PLL_DEFAULT  ((despread_pll_cfg_t){0.0f, 0})
+#define DESPREAD_PLL_DEFAULT  ((despread_pll_cfg_t){0.0f, 0, 0.0f, 0.0f})
+
+/* Wide loop for beacons whose carrier phase wanders by several turns within
+ * one burst; the default loop slips by 90/180 degrees on them. */
+#define DESPREAD_PLL_WIDE     ((despread_pll_cfg_t){0.0f, 0, 0.40f, 0.02f})
 
 /**
  * @brief Despread result metrics (filled by despread_bits).

@@ -758,6 +758,10 @@ void decode_2g_set_frame_mode(int is_self_test) {
     g_frame_self_test = is_self_test ? 1 : 0;
 }
 
+int sgb_payload_is_zero(const uint8_t *corrected) {
+    return memchr(corrected, 1, BCH_K) == NULL;
+}
+
 void decode_2g(const uint8_t *rx_bits) {
     uint8_t corrected[BCH_K];  // Corrected information bits
     uint8_t cw250[250];        // Full corrected codeword (202 data + 48 BCH)
@@ -798,6 +802,13 @@ void decode_2g(const uint8_t *rx_bits) {
         if (diag_on)
             DIAG("[diag] bch burst=%d status=FAIL\n", diag_bch_id);
         printf("\n=== FRAME REJECTED — BCH uncorrectable, decode aborted ===\n");
+        return;
+    }
+    /* A few errors in a collapsed frame can correct back to the zero word. */
+    if (sgb_payload_is_zero(corrected)) {
+        if (diag_on)
+            DIAG("[diag] bch burst=%d status=DEGENERATE\n", diag_bch_id);
+        printf("\n=== FRAME REJECTED — degenerate (all-zero) corrected codeword ===\n");
         return;
     }
     if (diag_on)

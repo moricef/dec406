@@ -320,8 +320,9 @@ int despread_bits_mode(const float complex *samples, int num_chips,
      * (measured drift ~0.29 Hz -> 0.012 rad/bit). */
     float phase_rad = (float)phase * (float)M_PI / 2.0f;
     float freq_per_bit = pll_cfg ? pll_cfg->freq_init : 0.0f;
-    const float alpha = 0.04f;
-    const float beta  = (pll_cfg && pll_cfg->freq_locked) ? 0.0f : 0.01f;
+    const float alpha = (pll_cfg && pll_cfg->alpha > 0.0f) ? pll_cfg->alpha : 0.04f;
+    const float beta  = (pll_cfg && pll_cfg->freq_locked) ? 0.0f
+                      : (pll_cfg && pll_cfg->beta > 0.0f) ? pll_cfg->beta : 0.01f;
 
     float ri_re_pre_sum = 0.0f, ri_re_msg_sum = 0.0f;
 

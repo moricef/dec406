@@ -25,6 +25,7 @@
  */
 
 #include "dsss_demod.h"
+#include "dec406.h"
 #include "despread.h"
 #include "freq_acq.h"
 #include "diag_log.h"
@@ -393,85 +394,67 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
         }
     }
 
-    /* 5-6. Multi-offset boxcar + despread + BCH oracle.
-     *
-     *    The boxcar decimation phase relative to TX chip boundaries is
-     *    unknown.  Try 4 sub-chip offsets (0, isps/4, isps/2, 3isps/4)
-     *    and for each, run 4-phase Costas rotation through BCH.
-     *    Keep the first (offset, phase) pair that BCH-validates.
-     *    Cost: up to 4×4 = 16 despread_bits calls (~200 ms total). */
+    /* Try every timing with the standard loop before widening it. The
+     * preamble fit resets the initial phase and frequency before bit 0,
+     * so one phase per timing suffices. Sync is independent of loop gain. */
     {
-        uint8_t bch_tmp[202];
-        int best_offset = -1, best_phase = -1;
-        float best_z = 0.0f;
-        static const int n_offsets = 4;
-        int offsets[4] = { 0, isps / 4, isps / 2, 3 * isps / 4 };
+        enum { N_OFFSETS = 4 };
+        const int offsets[N_OFFSETS] = { 0, isps / 4, isps / 2, 3 * isps / 4 };
+        const despread_pll_cfg_t wide = DESPREAD_PLL_WIDE;
+        despread_sync_t syncs[N_OFFSETS] = {0};
+        int synced[N_OFFSETS] = {0};
+        uint8_t fallback[DESPREAD_OUTPUT_BITS];
+        int have_fallback = 0;
 
-        int best_nerr = 99;
-        for (int oi = 0; oi < n_offsets; oi++) {
-            size_t n_chips_off = (size_t)((double)(N - (size_t)offsets[oi]) / sps);
-            if (n_chips_off < 6400) continue;
-
-            boxcar_decimate_off(work, N, sps, offsets[oi],
-                                chips, n_chips_off);
-
-            despread_sync_t sync;
-            if (despread_sync_mode(chips, (int)n_chips_off,
-                                   acq.prn_mode, &sync) != 0)
-                continue;
-
-            if (oi == 0 && z_score)
-                *z_score = sync.z_comb;
-            if (sync.z_comb > best_z)
-                best_z = sync.z_comb;
-
-            int original_phase = sync.phase;
-            for (int p = 0; p < 4; p++) {
-                sync.phase = p;
-                if (despread_bits_mode(chips, (int)n_chips_off, &sync,
-                                       acq.prn_mode,
-                                       NULL, NULL, output_bits) != 0)
-                    continue;
-                int nerr = -1;
-                int brc = bch_decode_250_202_nerr(output_bits,
-                                                   bch_tmp, &nerr);
-                DIAG("[dsss_demod] offset %d/%d phase %d° "
-                     "z=%.0f nerr=%d\n",
-                     offsets[oi], isps, p * 90,
-                     (double)sync.z_comb, nerr);
-                if (nerr < best_nerr) best_nerr = nerr;
-                if (brc == 0 && !bits_degenerate(output_bits,
-                                  DESPREAD_OUTPUT_BITS)) {
-                    best_offset = oi;
-                    best_phase = p;
-                    break;
+        for (int retry = 0; retry <= 1 && rc != 0; retry++) {
+            for (int oi = 0; oi < N_OFFSETS; oi++) {
+                if (retry && !synced[oi]) continue;
+                size_t count = (size_t)((double)(N - (size_t)offsets[oi]) / sps);
+                boxcar_decimate_off(work, N, sps, offsets[oi], chips, count);
+                despread_sync_t *sync = &syncs[oi];
+                if (!retry) {
+                    if (despread_sync_mode(chips, (int)count, acq.prn_mode, sync) != 0)
+                        continue;
+                    synced[oi] = 1;
                 }
-            }
-            if (best_offset >= 0) break;
+                if (despread_bits_mode(chips, (int)count, sync, acq.prn_mode,
+                                       retry ? &wide : NULL, NULL, output_bits) != 0)
+                    continue;
 
-            sync.phase = original_phase;
+                /* Keep the original standard-loop bits for BCH-failure
+                 * reporting, even if a wide candidate needs >4 repairs. */
+                if (!retry && oi == 0) {
+                    memcpy(fallback, output_bits, sizeof fallback);
+                    have_fallback = 1;
+                }
+
+                uint8_t info[DSSS_PAYLOAD_BITS];
+                int nerr = -1;
+                int brc = bch_decode_250_202_nerr(output_bits, info, &nerr);
+                DIAG("[dsss_demod] %sloop offset %d/%d z=%.0f nerr=%d\n",
+                     retry ? "wide " : "standard ", offsets[oi], isps,
+                     (double)sync->z_comb, nerr);
+                if (brc != 0 || (retry && nerr > 4) ||
+                    bits_degenerate(output_bits, DESPREAD_OUTPUT_BITS) ||
+                    sgb_payload_is_zero(info))
+                    continue;
+
+                if (z_score) *z_score = sync->z_comb;
+                DIAG("[dsss_demod] BCH validated: boxcar offset %d/%d "
+                     "%s loop nerr=%d\n", offsets[oi], isps,
+                     retry ? "wide" : "standard", nerr);
+                rc = 0;
+                break;
+            }
         }
 
-        if (z_score && best_z > *z_score)
-            *z_score = best_z;
-
-        if (best_offset >= 0) {
-            DIAG("[dsss_demod] BCH validated: boxcar offset %d/%d "
-                 "Costas phase %d° nerr=%d\n",
-                 offsets[best_offset], isps, best_phase * 90, best_nerr);
-            rc = 0;
-        } else {
-            DIAG("[dsss_demod] BCH FAIL all 16 combos, best nerr=%d\n",
-                 best_nerr);
-            /* Fallback: re-decimate at offset 0, return best-effort bits. */
-            boxcar_decimate(work, N, sps, chips, n_chips);
-            despread_sync_t sync;
-            if (despread_sync_mode(chips, (int)n_chips,
-                                   acq.prn_mode, &sync) == 0) {
-                rc = despread_bits_mode(chips, (int)n_chips, &sync,
-                                        acq.prn_mode,
-                                        NULL, NULL, output_bits);
+        if (rc != 0) {
+            DIAG("[dsss_demod] BCH FAIL after standard and wide loops\n");
+            if (have_fallback) {
+                despread_sync_t sync = syncs[0];
+                memcpy(output_bits, fallback, sizeof fallback);
                 if (z_score) *z_score = sync.z_comb;
+                rc = 0;
 
                 /* E/P/L sub-chip diagnostic on sample-rate buffer.
                  * For each bit, compute boxcar+PRN correlation at
@@ -549,7 +532,7 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                 }
             }
         }
-        {
+        if (rc == 0) {
             char hex[64];
             for (int i = 0; i < 250; i += 4) {
                 int nib = 0;

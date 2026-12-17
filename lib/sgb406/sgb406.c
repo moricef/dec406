@@ -176,7 +176,7 @@ int sgb406_decode(const float *iq, size_t n_samples, float fs,
     int nerr = -1;
     int bch = (ones == 0 || ones == NBITS)
             ? -1 : bch_decode_250_202(best, info, cw);
-    if (bch == 0) {
+    if (bch == 0 && !sgb_payload_is_zero(info)) {
         bch_decode_250_202_nerr(best, info, &nerr);
         r->status = SGB406_OK;
         r->bch_errors = nerr;

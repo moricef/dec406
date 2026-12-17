@@ -565,3 +565,22 @@ Données affichées fausses et corrigées : `TLS CL3` (`0E1A1EC593` devient
 
 Essayé et écarté : somme pondérée des produits entre échantillons, qui perdait
 2 trames CNES. Non testé : signaux très faibles (1544 MHz).
+
+### 2026-12-17 — SGB : balises à porteuse instable (TAC 65532)
+
+Balises de test 228, self-test, 406,050 MHz, rejetées en local et sur Firmin
+malgré un z de 60 à 230. Leur phase dérive au hasard de 100 à 870° par salve,
+contre 13 à 67° pour les autres SGB du même enregistrement. La boucle normale
+(0,04 / 0,01) saute de 90 ou 180° et inverse la suite de la trame.
+
+Correction : si la passe normale échoue à tous les décalages, seconde passe en
+boucle large (0,40 / 0,02), acceptée à 4 bits corrigés au plus. Les trames
+entièrement nulles après correction BCH sont rejetées (faux positif trouvé par
+la revue Codex). Les essais à 4 phases, toujours identiques, sont supprimés.
+
+Sur 68 salves : TAC 65532 de 5/60 à 44/60 ; les 8 autres SGB restent 8/8.
+Les gains de la boucle large viennent d'un seul enregistrement.
+
+Reste ouvert : file de décodage unique (Firmin perd des FGB pendant ces
+séries) et scanner à une seule salve à la fois (deux balises simultanées se
+masquent).

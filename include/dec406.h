@@ -24,6 +24,8 @@
 #define FRAME_2G_LENGTH 250
 
 void decode_1g(const uint8_t *bits, int length);
+/* For a systematic BCH code, zero corrected data implies zero parity. */
+int sgb_payload_is_zero(const uint8_t *corrected);
 void decode_2g(const uint8_t *bits);
 /* Set the self-test mode for the next decode_2g() call, derived from the DSSS
  * PRN mode (self-test beacons use a distinct spreading code). Consumed and
