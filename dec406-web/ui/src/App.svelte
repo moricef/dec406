@@ -1,6 +1,5 @@
 <script>
   import { onMount } from 'svelte'
-  import BeaconMap from './BeaconMap.svelte'
   import BeaconDetail from './BeaconDetail.svelte'
   import * as alerts from './alerts.js'
 
@@ -335,7 +334,14 @@
       </tbody>
     </table>
   {:else if tab === 'map'}
-    <BeaconMap {beacons} label={(x) => exclusionLabel[x] ?? x ?? ''} onselect={openBeacon} />
+    <!-- MapLibre is large: loaded only when the map tab opens -->
+    {#await import('./BeaconMap.svelte')}
+      <p>chargement de la carte…</p>
+    {:then { default: BeaconMap }}
+      <BeaconMap {beacons} label={(x) => exclusionLabel[x] ?? x ?? ''} onselect={openBeacon} />
+    {:catch e}
+      <p class="mail-failed">carte indisponible : {e.message}</p>
+    {/await}
   {:else}
     <table>
       <thead>
