@@ -3,6 +3,7 @@
 # MIT - voir le fichier LICENSE a la racine du depot.
 
 CC = gcc
+.DEFAULT_GOAL := all
 # Local builds are tuned for this CPU; published binaries use ARCH_FLAGS=
 # (see the dist target) so that they run on any CPU of the architecture.
 ARCH_FLAGS ?= -march=native
@@ -93,7 +94,7 @@ dist:
 	$(MAKE) --no-print-directory BUILD_DIR=$(DIST_DIR) ARCH_FLAGS= $(addprefix $(DIST_DIR)/,$(DIST_BINS))
 	@if [ "$(DIST_ARCH)" = x86_64 ]; then for b in $(DIST_BINS); do \
 	    if objdump -d --no-show-raw-insn $(DIST_DIR)/$$b | \
-	       grep -qE '\s(v[a-z0-9]+|kmov[bwdq])\s.*%([xyz]mm|k[0-7])|%[yz]mm'; then \
+	       grep -qE '\s(vzero(upper|all)|v[a-z0-9]+\s.*%[xyz]mm|kmov[bwdq]\s)|%[yz]mm|%k[0-7]'; then \
 	        echo "ERROR: AVX instructions in $$b, not a portable build"; exit 1; fi; \
 	    done; fi
 	mkdir -p $(DIST_DIR)/$(DIST_NAME)
