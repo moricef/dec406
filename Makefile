@@ -53,6 +53,14 @@ INC_DIR = include
 BUILD_DIR = build
 UTILS_DIR = utils
 
+# Rebuild everything when the compiler, its flags or the receiver set change
+# (e.g. make HAVE_AIRSPY=0, ARCH_FLAGS=): the stamp is rewritten only then.
+BUILD_CONFIG = $(CC) | $(CFLAGS) | $(BACKEND_DEFS) | $(BACKEND_LIBS)
+CONFIG_STAMP = $(BUILD_DIR)/.build-config
+$(shell mkdir -p $(BUILD_DIR) && \
+    { printf '%s\n' '$(BUILD_CONFIG)' | cmp -s - $(CONFIG_STAMP) || \
+      printf '%s\n' '$(BUILD_CONFIG)' > $(CONFIG_STAMP); })
+
 # Executables
 TARGETS = \
 	$(BUILD_DIR)/dec406_hex \
@@ -69,6 +77,10 @@ endif
 
 .PHONY: all clean check_deps help demo-real-sgb dist
 
+$(addprefix $(BUILD_DIR)/,dec406_hex dec406_audio dec406_iq dec406_fgb_iq dec406_dsss_test \
+    test_acq_lag sgb_epl_diag dec406_scan dec406_scan_rtlsdr dec406_scan_airspy \
+    generate_2g_hex reset_usb dec406_ring): $(CONFIG_STAMP)
+
 # Portable binaries and their archive: build-dist/dec406-<version>-linux-<arch>.tar.gz
 DIST_DIR = build-dist
 DIST_BINS = dec406_scan dec406_iq dec406_fgb_iq dec406_hex
@@ -79,8 +91,11 @@ DIST_NAME = dec406-$(DIST_VERSION)-linux-$(DIST_ARCH)
 dist:
 	rm -rf $(DIST_DIR)
 	$(MAKE) --no-print-directory BUILD_DIR=$(DIST_DIR) ARCH_FLAGS= $(addprefix $(DIST_DIR)/,$(DIST_BINS))
-	@if [ "$(DIST_ARCH)" = x86_64 ] && objdump -d $(DIST_DIR)/dec406_scan | grep -q '%ymm'; then \
-	    echo "ERROR: AVX instructions in a portable build"; exit 1; fi
+	@if [ "$(DIST_ARCH)" = x86_64 ]; then for b in $(DIST_BINS); do \
+	    if objdump -d --no-show-raw-insn $(DIST_DIR)/$$b | \
+	       grep -qE '\s(v[a-z0-9]+|kmov[bwdq])\s.*%([xyz]mm|k[0-7])|%[yz]mm'; then \
+	        echo "ERROR: AVX instructions in $$b, not a portable build"; exit 1; fi; \
+	    done; fi
 	mkdir -p $(DIST_DIR)/$(DIST_NAME)
 	cp $(addprefix $(DIST_DIR)/,$(DIST_BINS)) $(DIST_DIR)/$(DIST_NAME)/
 	strip $(addprefix $(DIST_DIR)/$(DIST_NAME)/,$(DIST_BINS))
@@ -114,13 +129,13 @@ check_deps:
 # dec406_hex - Decode from hex string
 $(BUILD_DIR)/dec406_hex: $(SRC_DIR)/dec406_hex.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 	@echo "Built: $@"
 
 # dec406_audio - Decode from audio (WAV file or stdin)
 $(BUILD_DIR)/dec406_audio: $(SRC_DIR)/main_audio.c $(SRC_DIR)/audio_capture.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 	@echo "Built: $@"
 
 # ============================================================================
@@ -139,31 +154,31 @@ DSSS_SRCS = \
 # dec406_iq - Decode 2G from IQ file (pure-C DSSS chain)
 $(BUILD_DIR)/dec406_iq: $(SRC_DIR)/main_iq.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c $(DSSS_SRCS)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 	@echo "Built: $@"
 
 # dec406_fgb_iq - Decode 1G from IQ file (offline counterpart of the scanner)
 $(BUILD_DIR)/dec406_fgb_iq: $(SRC_DIR)/main_fgb_iq.c $(SRC_DIR)/fgb_iq_demod.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) -lfftw3f
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS) -lfftw3f
 	@echo "Built: $@"
 
 # dec406_dsss_test - Test DSSS demodulator
 $(BUILD_DIR)/dec406_dsss_test: $(SRC_DIR)/test_dsss_main.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c $(DSSS_SRCS)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 	@echo "Built: $@"
 
 # test_acq_lag - Monte-Carlo validation of the acquisition lag-search cap
 $(BUILD_DIR)/test_acq_lag: $(UTILS_DIR)/test_acq_lag.c $(SRC_DIR)/freq_acq.c $(SRC_DIR)/despread.c
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ -lm -lfftw3f
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) -lm -lfftw3f
 	@echo "Built: $@"
 
 # sgb_epl_diag - Offline SGB preamble EPL/Prompt diagnostics for cf32 windows
 $(BUILD_DIR)/sgb_epl_diag: $(UTILS_DIR)/sgb_epl_diag.c $(SRC_DIR)/freq_acq.c $(SRC_DIR)/despread.c
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ -lm -lfftw3f
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) -lm -lfftw3f
 	@echo "Built: $@"
 
 # ============================================================================
@@ -192,13 +207,13 @@ $(BUILD_DIR)/dec406_scan: $(SRC_DIR)/main_scan_unified.c $(BACKEND_SRCS) $(SCANN
 # dec406_scan_rtlsdr - RTL-SDR only (legacy standalone)
 $(BUILD_DIR)/dec406_scan_rtlsdr: $(SRC_DIR)/main_scan.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c $(SRC_DIR)/audio_capture.c $(SRC_DIR)/fgb_iq_demod.c $(SRC_DIR)/scan_alert.c $(DSSS_SRCS)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) -lpthread -lrtlsdr
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS) -lpthread -lrtlsdr
 	@echo "Built: $@"
 
 # dec406_scan_airspy - Airspy only (legacy standalone)
 $(BUILD_DIR)/dec406_scan_airspy: $(SRC_DIR)/main_scan_airspy.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c $(SRC_DIR)/audio_capture.c $(SRC_DIR)/fgb_iq_demod.c $(SRC_DIR)/scan_alert.c $(DSSS_SRCS)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) -lpthread -lairspy
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS) -lpthread -lairspy
 	@echo "Built: $@"
 
 # ============================================================================
@@ -208,13 +223,13 @@ $(BUILD_DIR)/dec406_scan_airspy: $(SRC_DIR)/main_scan_airspy.c $(SRC_DIR)/dec406
 # generate_2g_hex - Generate 2G test frame in hex
 $(BUILD_DIR)/generate_2g_hex: $(UTILS_DIR)/generate_2g_hex.c
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS)
 	@echo "Built: $@"
 
 # reset_usb - USB device reset utility (for scan406.pl)
 $(BUILD_DIR)/reset_usb: $(UTILS_DIR)/reset_usb.c
 	@mkdir -p $(BUILD_DIR)
-	$(CC) -o $@ $^
+	$(CC) -o $@ $(filter %.c,$^)
 	@echo "Built: $@"
 
 # ============================================================================
@@ -266,5 +281,6 @@ help:
 # dec406_ring - Triggered downlink recorder (SDR-agnostic, no decoding)
 $(BUILD_DIR)/dec406_ring: $(SRC_DIR)/main_ring.c $(BACKEND_SRCS) $(SCANNER_SRCS)
 	@mkdir -p $(BUILD_DIR)
+	$(if $(strip $(BACKEND_SRCS)),,$(error no SDR library found: install librtlsdr-dev, libairspy-dev, libiio-dev or libhackrf-dev))
 	$(CC) $(CFLAGS) $(BACKEND_DEFS) -o $@ $(SRC_DIR)/main_ring.c $(BACKEND_SRCS) $(SCANNER_SRCS) $(LDFLAGS) -lpthread $(BACKEND_LIBS)
 	@echo "Built: $@ (SDR-agnostic recorder)"
