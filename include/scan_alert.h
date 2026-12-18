@@ -16,6 +16,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dec406_result.h"
+
 /* Load SMTP / recipient settings from a key=value file.
  *   smtp_serveur=smtp.gmail.com:587
  *   utilisateur=user@example.org
@@ -69,5 +71,30 @@ const char *scan_alert_extract_hex_id(const char *body);
  * entry — record and stay silent). Discriminates real beacons (which
  * repeat every ~50 s) from one-shot bench tests. */
 int scan_alert_is_repeat(const char *hex_id);
+
+/* Why a decoded frame must not raise a distress alert, decided from the
+ * structured result. Checked before scan_alert_is_repeat() so that an
+ * excluded frame never counts as a sighting. */
+typedef enum {
+    SCAN_ALERT_ELIGIBLE = 0,
+    SCAN_ALERT_NOT_VALID,          /* not accepted by the decoder */
+    SCAN_ALERT_SELF_TEST,          /* self-test sync (FGB) or PRN (SGB) */
+    SCAN_ALERT_TEST_PROTOCOL,      /* test protocol or test coding */
+    SCAN_ALERT_ORBITOGRAPHY,       /* FGB system reference beacon */
+    SCAN_ALERT_NO_IDENTIFICATION   /* FGB identification not available */
+} scan_alert_exclusion_t;
+
+scan_alert_exclusion_t scan_alert_exclusion(const dec406_result_t *r);
+const char *scan_alert_exclusion_name(scan_alert_exclusion_t e);
+
+/* Same policy as scan_alert_channel_allows(), with the position taken from
+ * the structured result instead of the text. */
+int scan_alert_result_allows(double freq_mhz, const dec406_result_t *r);
+
+/* Whole alert decision for one decoded frame: test_mode (DEC406_ALERT_TEST)
+ * bypasses every filter; otherwise an excluded frame is logged and never
+ * recorded as a sighting, then the repetition gate and the channel or zone
+ * filter apply. Not thread-safe: callers serialize it. */
+int scan_alert_decide(const dec406_result_t *r, double freq_mhz, int test_mode);
 
 #endif /* SCAN_ALERT_H */

@@ -225,8 +225,20 @@ static int position_in_range(const BeaconInfo1G *info) {
            validate_coordinates(info->base_lat, info->base_lon);
 }
 
+#define FRAME_SYNC_NORMAL    0b000101111
+#define FRAME_SYNC_SELF_TEST 0b011010000
+
+static int popcount9(unsigned v) {
+    int n = 0;
+    for (; v; v &= v - 1) n++;
+    return n;
+}
+
+/* Self-test frame sync, tolerating one wrong bit like the demodulator.
+ * The two patterns differ in 8 of 9 bits, so a normal sync needs 7 errors
+ * to be taken for a self-test one. */
 static int is_frame_sync_test(const char *frame) {
-    return get_bits(frame, 15, 9) == 0b011010000;
+    return popcount9(get_bits(frame, 15, 9) ^ FRAME_SYNC_SELF_TEST) <= 1;
 }
 
 // ===================================================
@@ -1024,9 +1036,17 @@ static void decode_1g_frame(const char *frame, int frame_length, BeaconInfo1G *i
     if (info->protocol == PROTOCOL_EMERGENCY_ELT) {
         info->id_type = get_bits(frame, 40, 2);
         
-        // Decode aircraft address if ID type is 0
+        // T.001 A3.3.8.1: 00 aircraft address, 01 operator + serial,
+        // 10 TAC + serial (24-bit field, bits 43-66), 11 reserved
+        uint32_t id24 = get_bits(frame, 42, 24);
         if (info->id_type == 0) {
             decode_aircraft_address(frame, info);
+        } else if (info->id_type == 1) {
+            snprintf(info->vessel_id, sizeof(info->vessel_id),
+                     "Operator/serial ID 0x%06X", id24);
+        } else if (info->id_type == 2) {
+            snprintf(info->vessel_id, sizeof(info->vessel_id),
+                     "TAC/serial ID 0x%06X", id24);
         } else {
             strcpy(info->vessel_id, "ID-NOT-AVAIL");
             info->id_not_available = 1;
@@ -1251,11 +1271,25 @@ void decode_1g_ex(const uint8_t *bits, int length, dec406_result_t *out) {
         out->protocol_name = protocol_name;
         snprintf(out->identification, sizeof out->identification, "%s", info.vessel_id);
         out->self_test = info.is_test_message;
+        out->frame_sync = (int)get_bits(frame_str, 15, 9);
+        out->sync_dist_normal = popcount9((unsigned)out->frame_sync ^ FRAME_SYNC_NORMAL);
+        out->sync_dist_self_test = popcount9((unsigned)out->frame_sync ^ FRAME_SYNC_SELF_TEST);
         /* User protocols: 3-bit code 111 (bits 37-39). Location protocols
          * (long frames): 4-bit codes 14 standard test, 15 national test. */
         out->test_protocol = (frame_str[25] == '1')
             ? (get_bits(frame_str, 36, 3) == 7)
             : (length == LONG_FRAME_BITS && get_bits(frame_str, 36, 4) >= 14);
+        /* RLS test: beacon type bits 41-42 = 11. ELT-DT test (T.001
+         * A3.3.8.1): 24-bit identification, bits 43-66, all zero or all one. */
+        if (length == LONG_FRAME_BITS && frame_str[25] == '0') {
+            uint32_t code = get_bits(frame_str, 36, 4);
+            if (code == 13 && get_bits(frame_str, 40, 2) == 3)
+                out->test_protocol = 1;
+            if (code == 9) {
+                uint32_t a = get_bits(frame_str, 42, 24);
+                if (a == 0 || a == 0xFFFFFF) out->test_protocol = 1;
+            }
+        }
         out->orbitography = is_orbitography;
         out->id_not_available = info.id_not_available;
         out->has_position = info.has_position && !info.position_invalid &&

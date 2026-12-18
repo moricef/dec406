@@ -65,6 +65,9 @@ typedef struct {
     char identification[64];
 
     int self_test;                /* FGB self-test frame sync, SGB self-test PRN */
+    int frame_sync;               /* FGB bits 16-24 as received, -1 for SGB */
+    int sync_dist_normal;         /* FGB Hamming distance to 000101111 */
+    int sync_dist_self_test;      /* FGB Hamming distance to 011010000 */
     int test_protocol;            /* FGB test protocol, SGB T.018 test bit */
     int orbitography;             /* FGB orbitography frame */
     int id_not_available;         /* FGB identification all zero */
@@ -121,6 +124,20 @@ typedef struct {
     dec406_fgb_info_t fgb;        /* FGB only */
 } dec406_reception_t;
 
+/* FGB frame sync (bits 16-24) and its distances to the two patterns. */
+static inline void dec406_fgb_sync_fill(dec406_result_t *r, const uint8_t *bits) {
+    int v = 0, dn = 0, ds = 0;
+    for (int i = 0; i < 9; i++) {
+        int b = bits[15 + i] & 1;
+        v = (v << 1) | b;
+        dn += b != ((0x02F >> (8 - i)) & 1);   /* 000101111 */
+        ds += b != ((0x0D0 >> (8 - i)) & 1);   /* 011010000 */
+    }
+    r->frame_sync = v;
+    r->sync_dist_normal = dn;
+    r->sync_dist_self_test = ds;
+}
+
 static inline void dec406_result_init(dec406_result_t *r,
                                       dec406_generation_t gen, int n_bits) {
     *r = (dec406_result_t){0};
@@ -133,6 +150,8 @@ static inline void dec406_result_init(dec406_result_t *r,
     r->protocol = -1;
     r->beacon_type = -1;
     r->rotating_field = -1;
+    r->frame_sync = -1;
+    r->sync_dist_normal = r->sync_dist_self_test = -1;
 }
 
 #endif

@@ -234,16 +234,17 @@ static void fft(float complex *x, int n) {
  * log keeps the human-readable trace. Returns a malloc'd string the
  * caller must free, or NULL on capture failure (in which case the decode
  * was still run normally — fallback path). */
-typedef void (*decode_print_fn)(const uint8_t *, int);
-static char *capture_decode(decode_print_fn fn, const uint8_t *bits, int n) {
+typedef void (*decode_print_fn)(const uint8_t *, int, dec406_result_t *);
+static char *capture_decode(decode_print_fn fn, const uint8_t *bits, int n,
+                            dec406_result_t *res) {
   fflush(stdout);
   FILE *tmp = tmpfile();
-  if (!tmp) { fn(bits, n); return NULL; }
+  if (!tmp) { fn(bits, n, res); return NULL; }
   int saved = dup(STDOUT_FILENO);
-  if (saved < 0) { fclose(tmp); fn(bits, n); return NULL; }
+  if (saved < 0) { fclose(tmp); fn(bits, n, res); return NULL; }
   dup2(fileno(tmp), STDOUT_FILENO);
 
-  fn(bits, n);
+  fn(bits, n, res);
 
   fflush(stdout);
   dup2(saved, STDOUT_FILENO);
@@ -260,16 +261,6 @@ static char *capture_decode(decode_print_fn fn, const uint8_t *bits, int n) {
   }
   fclose(tmp);
   return buf;
-}
-
-static int is_fgb_bench_test(const char *body) {
-  return body &&
-         strstr(body, "Protocol: 9 (ELT-DT Location Protocol)") &&
-         strstr(body, "Identification: Aircraft 000000");
-}
-
-static int is_fgb_test_message(const char *body) {
-  return body && strstr(body, "Test Protocol: Active");
 }
 
 static void decode_sgb(uint64_t start, uint64_t len, double offset_hz, double snr_db) {
@@ -318,18 +309,13 @@ static void decode_sgb(uint64_t start, uint64_t len, double offset_hz, double sn
     printf("  --- SGB frame decoded (z=%.1f, PRN=%s) ---\n",
            z, despread_prn_mode_name(prn_mode));
     decode_2g_set_frame_mode(prn_mode == DESPREAD_PRN_SELF_TEST);
-    char *body = capture_decode(decode_beacon, bits,
-                                DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS);
+    dec406_result_t res;
+    char *body = capture_decode(decode_beacon_ex, bits,
+                                DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS, &res);
     double freq_mhz = (g_center_hz + offset_hz) / 1e6;
-    int is_real_distress =
-        (body && strstr(body, "Test Protocol: Normal Operation") != NULL);
-    const char *hex_id = scan_alert_extract_hex_id(body);
-    int is_repeat = scan_alert_is_repeat(hex_id);
-    if (is_real_distress && is_repeat &&
-        scan_alert_channel_allows(freq_mhz, body)) {
+    if (scan_alert_decide(&res, freq_mhz, 0) && body)
       scan_alert_send("SGB", freq_mhz, snr_db, bits,
                       DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS, body);
-    }
     free(body);
   } else {
     printf("  SGB burst — decode failed (z=%.1f)\n", z);
@@ -398,32 +384,11 @@ static void decode_fgb(uint64_t start, uint64_t len, double offset_hz, double sn
   free(win);
 
   if (rc == 0) {
-    char *body = capture_decode(decode_1g, bits, frame_length);
+    dec406_result_t res;
+    char *body = capture_decode(decode_1g_ex, bits, frame_length, &res);
     double freq_mhz = (g_center_hz + offset_hz) / 1e6;
-    /* Filter A — orbitography beacons (Cospas-Sarsat ground reference
-     * stations, not distress). decode_1g prints "Identification:
-     * Orbitography" for them. They emit continuously, would otherwise
-     * spam every cycle. */
-    int is_orbitography =
-        (body && strstr(body, "Identification: Orbitography") != NULL);
-    /* Filter B — repetition gate. Real distress repeats every ~50 s;
-     * one-shot bench tests fire one burst then stop. Require a second
-     * sighting of the same Hex ID within 3 min before mailing. */
-    const char *hex_id = scan_alert_extract_hex_id(body);
-    int is_repeat = scan_alert_is_repeat(hex_id);
-    /* Filter C — unprogrammed identification. decode_1g prints
-     * "ID-NOT-AVAIL" when the beacon serial/identifier is all-zero,
-     * which means a factory-fresh unit being bench-tested (e.g. the
-     * Airbus ELT-DT bench at Toulouse Blagnac on channel D). A real
-     * distress beacon has a configured identity. */
-    int is_id_not_avail = (body && strstr(body, "ID-NOT-AVAIL") != NULL);
-    int is_bench_test = is_fgb_bench_test(body);
-    int is_test_message = is_fgb_test_message(body);
-    if (body && !is_orbitography && !is_id_not_avail && !is_bench_test &&
-        !is_test_message && is_repeat &&
-        scan_alert_channel_allows(freq_mhz, body)) {
+    if (scan_alert_decide(&res, freq_mhz, 0) && body)
       scan_alert_send("FGB", freq_mhz, snr_db, bits, frame_length, body);
-    }
     free(body);
   } else if (rc == -2) {
     printf("  FGB burst — BCH FAIL (bits sliced but BCH mismatched both polarities)\n");

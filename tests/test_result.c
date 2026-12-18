@@ -91,16 +91,21 @@ int main(void) {
     check_near("base_lon", r.base_lon, 0.0);
     check_int("BCH-2 present", r.bch2_corrected, 0);
 
-    fprintf(stderr, "FGB frame-sync bit 16 wrong: self-test no longer seen\n");
+    fprintf(stderr, "FGB frame-sync bit 16 wrong: self-test still seen (1-bit tolerance)\n");
     decode_fgb("2DFFD0CE2E0004900001309197C020000582", -1, &r);
     check_int("valid", r.valid, 1);
-    check_int("self_test", r.self_test, 0);
+    check_int("self_test", r.self_test, 1);
+    check_int("frame_sync", r.frame_sync, 0x1D0);
+    check_int("sync_dist_self_test", r.sync_dist_self_test, 1);
+    check_int("sync_dist_normal", r.sync_dist_normal, 9);
     check_int("test_protocol", r.test_protocol, 1);
 
-    fprintf(stderr, "FGB ELT-DT without identification (suffix added later)\n");
+    fprintf(stderr, "FGB ELT-DT ID type 01 (operator + serial), all-zero test coding\n");
     decode_fgb("FFFE2F8E394000000C00216023C000000000", -1, &r);
     check_int("valid", r.valid, 1);
-    check_int("id_not_available", r.id_not_available, 1);
+    check_int("id_not_available", r.id_not_available, 0);
+    check_int("identification", strncmp(r.identification, "Operator/serial ID", 18), 0);
+    check_int("test_protocol", r.test_protocol, 1);
     check_int("protocol", r.protocol, 9);
 
     fprintf(stderr, "FGB ELT-DT with invalid coordinates\n");

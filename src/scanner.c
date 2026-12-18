@@ -138,16 +138,6 @@ static char *capture_decode(const char *header, decode_print_fn fn,
     return buf;
 }
 
-static int is_fgb_bench_test(const char *body) {
-    return body &&
-           strstr(body, "Protocol: 9 (ELT-DT Location Protocol)") &&
-           strstr(body, "Identification: Aircraft 000000");
-}
-
-static int is_fgb_test_message(const char *body) {
-    return body && strstr(body, "Test Protocol: Active");
-}
-
 static void wipeoff_window(float complex *samples, size_t n, uint32_t samp_rate,
                            double offset_hz) {
     double w = 2.0 * M_PI * offset_hz / (double)samp_rate;
@@ -293,14 +283,8 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
                                     &rx.result);
         clock_gettime(CLOCK_REALTIME, &rx.decoded_at);
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
-        int is_real = (prn_mode == DESPREAD_PRN_NORMAL &&
-                       body && strstr(body, "Test Protocol: Normal Operation"));
         pthread_mutex_lock(&alert_lock);
-        const char *hex_id = scan_alert_extract_hex_id(body);
-        int is_repeat = scan_alert_is_repeat(hex_id);
-        if (body && (scan_alert_test_mode() ||
-                     (is_real && is_repeat &&
-                      scan_alert_channel_allows(freq_mhz, body))))
+        if (scan_alert_decide(&rx.result, freq_mhz, scan_alert_test_mode() != 0) && body)
             scan_alert_send("SGB", freq_mhz, job->snr_db, bits,
                             DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS, body);
         pthread_mutex_unlock(&alert_lock);
@@ -390,6 +374,9 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
     rx.result.bch_valid = rx.fgb.bch_valid;
     rx.result.n_received = rx.fgb.n_sliced;
     memcpy(rx.result.received, rx.fgb.sliced, (size_t)rx.fgb.n_sliced);
+    if (rx.fgb.n_sliced)
+        dec406_fgb_sync_fill(&rx.result, rx.fgb.bch_valid == 1 && rx.fgb.frame_length
+                                         ? rx.fgb.corrected : rx.fgb.sliced);
     if (rx.fgb.bch_valid == 1 && rx.fgb.frame_length) {
         /* also when rejected afterwards (carrier end unreliable) */
         rx.result.n_bits = rx.fgb.frame_length;
@@ -411,17 +398,8 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
         fgb_fill_repairs(&rx);
         clock_gettime(CLOCK_REALTIME, &rx.decoded_at);
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
-        int is_orb = (body && strstr(body, "Identification: Orbitography"));
         pthread_mutex_lock(&alert_lock);
-        const char *hex_id = scan_alert_extract_hex_id(body);
-        int is_repeat = scan_alert_is_repeat(hex_id);
-        int is_id_na = (body && strstr(body, "ID-NOT-AVAIL"));
-        int is_bench = is_fgb_bench_test(body);
-        int is_test = is_fgb_test_message(body);
-        const int test_mode = scan_alert_test_mode();
-        if (body && ((test_mode == 1) ||
-                     (!is_orb && !is_id_na && !is_bench && !is_test &&
-                      is_repeat && scan_alert_channel_allows(freq_mhz, body))))
+        if (scan_alert_decide(&rx.result, freq_mhz, scan_alert_test_mode() == 1) && body)
             scan_alert_send("FGB", freq_mhz, job->snr_db, bits, frame_length,
                             body);
         pthread_mutex_unlock(&alert_lock);

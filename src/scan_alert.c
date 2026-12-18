@@ -190,7 +190,8 @@ static int parse_alert_center(double *lat, double *lon) {
     const char *lon_start = end + 1;
     double b = strtod(lon_start, &end);
     if (end == lon_start || (end && *end != '\0')) return 0;
-    if (a < -90.0 || a > 90.0 || b < -180.0 || b > 180.0) return 0;
+    if (!isfinite(a) || !isfinite(b) ||
+        a < -90.0 || a > 90.0 || b < -180.0 || b > 180.0) return 0;
     *lat = a;
     *lon = b;
     return 1;
@@ -201,7 +202,7 @@ static double alert_radius_km(void) {
     if (!e || !*e) return -1.0;
     char *end = NULL;
     double r = strtod(e, &end);
-    if (end == e || (end && *end != '\0') || r <= 0.0) return -1.0;
+    if (end == e || (end && *end != '\0') || !isfinite(r) || r <= 0.0) return -1.0;
     return r;
 }
 
@@ -304,6 +305,70 @@ int scan_alert_channel_allows(double freq_mhz, const char *body_text) {
     DIAG("scan_alert: downlink alert allowed "
          "(position %.5f,%.5f is %.0f km from center, radius %.0f km)\n",
          lat, lon, d, radius);
+    return 1;
+}
+
+scan_alert_exclusion_t scan_alert_exclusion(const dec406_result_t *r) {
+    if (!r || !r->valid) return SCAN_ALERT_NOT_VALID;
+    if (r->self_test) return SCAN_ALERT_SELF_TEST;
+    if (r->test_protocol) return SCAN_ALERT_TEST_PROTOCOL;
+    if (r->generation == DEC406_GEN_FGB) {
+        if (r->orbitography) return SCAN_ALERT_ORBITOGRAPHY;
+        if (r->id_not_available) return SCAN_ALERT_NO_IDENTIFICATION;
+    }
+    return SCAN_ALERT_ELIGIBLE;
+}
+
+const char *scan_alert_exclusion_name(scan_alert_exclusion_t e) {
+    switch (e) {
+        case SCAN_ALERT_ELIGIBLE:          return "eligible";
+        case SCAN_ALERT_NOT_VALID:         return "not valid";
+        case SCAN_ALERT_SELF_TEST:         return "self-test";
+        case SCAN_ALERT_TEST_PROTOCOL:     return "test protocol";
+        case SCAN_ALERT_ORBITOGRAPHY:      return "orbitography";
+        case SCAN_ALERT_NO_IDENTIFICATION: return "no identification";
+    }
+    return "?";
+}
+
+int scan_alert_decide(const dec406_result_t *r, double freq_mhz, int test_mode) {
+    if (test_mode) return 1;
+    scan_alert_exclusion_t why = scan_alert_exclusion(r);
+    if (why != SCAN_ALERT_ELIGIBLE) {
+        DIAG("scan_alert: %s not alerted (%s)\n",
+             r && r->hex_id[0] ? r->hex_id : "frame", scan_alert_exclusion_name(why));
+        return 0;
+    }
+    /* Channel and zone first: a burst that may not alert is no sighting. */
+    if (!scan_alert_result_allows(freq_mhz, r)) return 0;
+    return scan_alert_is_repeat(r->hex_id);
+}
+
+int scan_alert_result_allows(double freq_mhz, const dec406_result_t *r) {
+    if (!alert_mode_downlink())
+        return scan_alert_freq_authorised(freq_mhz);
+
+    double center_lat = 0.0, center_lon = 0.0;
+    double radius = alert_radius_km();
+    if (!parse_alert_center(&center_lat, &center_lon) || radius <= 0.0) {
+        DWARN("scan_alert: downlink mode needs DEC406_ALERT_CENTER=lat,lon "
+              "and DEC406_ALERT_RADIUS_KM\n");
+        return 0;
+    }
+    if (!r || !r->has_position) {
+        DIAG("scan_alert: downlink alert skipped (no valid decoded position)\n");
+        return 0;
+    }
+    double d = haversine_km(center_lat, center_lon, r->lat, r->lon);
+    if (d > radius) {
+        DIAG("scan_alert: downlink alert skipped "
+             "(position %.5f,%.5f is %.0f km from center, radius %.0f km)\n",
+             r->lat, r->lon, d, radius);
+        return 0;
+    }
+    DIAG("scan_alert: downlink alert allowed "
+         "(position %.5f,%.5f is %.0f km from center, radius %.0f km)\n",
+         r->lat, r->lon, d, radius);
     return 1;
 }
 
