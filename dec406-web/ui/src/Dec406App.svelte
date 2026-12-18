@@ -3,11 +3,15 @@
   import BeaconDetail from './BeaconDetail.svelte'
   import * as alerts from './alerts.js'
   import './dec406.css'
+  import { exclusionLabel } from './labels.js'
 
   // apiBase: where the dec406 API is served ('api/v1' standalone,
   // '/api/dec406' in graywolf). useHash: keep the tab and the open beacon
   // in the URL fragment; off when embedded in a page that routes by hash.
-  let { apiBase = 'api/v1', useHash = true } = $props()
+  // initialHex: open this beacon's card first (graywolf links to it).
+  // onmap(hex|null): the host shows its own map instead of the map tab
+  // (graywolf's Live Map), centred on hex when given.
+  let { apiBase = 'api/v1', useHash = true, initialHex = null, onmap = null } = $props()
 
   const MAX_EVENTS = 300
   let events = $state([])
@@ -16,7 +20,7 @@
   const tabs = { '#balises': 'beacons', '#carte': 'map' }
   const hashHex = () =>
     useHash && location.hash.startsWith('#balise/') ? decodeURIComponent(location.hash.slice(8)) : null
-  let detailHex = $state(hashHex())
+  let detailHex = $state(initialHex || hashHex())
   let detailRefresh = $state(0)
   let tab = $state((useHash && tabs[location.hash]) || 'receptions')
   let live = $state(false)
@@ -100,14 +104,6 @@
     notif = await alerts.enableNotifications()
   }
 
-  const exclusionLabel = {
-    eligible: 'alertable',
-    'self-test': 'auto-test',
-    'test protocol': 'test',
-    orbitography: 'orbitographie',
-    'no identification': 'sans identification',
-    'not valid': 'invalide',
-  }
 
   async function getJSON(url) {
     const r = await fetch(url)
@@ -302,14 +298,14 @@
   <button class:active={tab === 'beacons'} onclick={() => showTab('beacons')}>
     Balises ({beacons.length})
   </button>
-  <button class:active={tab === 'map'} onclick={() => showTab('map')}>
+  <button class:active={tab === 'map'} onclick={() => (onmap ? onmap(null) : showTab('map'))}>
     Carte
   </button>
 </nav>
 
 <main>
   {#if detailHex}
-    <BeaconDetail {apiBase} hex={detailHex} refresh={detailRefresh} onclose={closeBeacon}
+    <BeaconDetail {apiBase} {onmap} hex={detailHex} refresh={detailRefresh} onclose={closeBeacon}
                   label={(x) => exclusionLabel[x] ?? x ?? ''} />
   {:else if tab === 'receptions'}
     <table>

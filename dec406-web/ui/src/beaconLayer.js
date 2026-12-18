@@ -38,9 +38,12 @@ function groups(list) {
   return out.map((g) => g.sort((a, b) => rankOf(a) - rankOf(b)))
 }
 
-export function createBeaconLayer(maplibregl, map, { label, onselect }) {
+// fitOnFirst: zoom to the beacons the first time some have a position (the
+// standalone map); graywolf's map keeps its own view.
+export function createBeaconLayer(maplibregl, map, { label, onselect, fitOnFirst = true }) {
   let current = []
   let fitted = false
+  let visible = true
   const hover = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 })
 
   function card(b) {
@@ -110,6 +113,7 @@ export function createBeaconLayer(maplibregl, map, { label, onselect }) {
         'circle-stroke-color': ['get', 'colour'],
         'circle-stroke-width': 2,
       },
+      layout: { visibility: visible ? 'visible' : 'none' },
     })
   }
 
@@ -150,16 +154,32 @@ export function createBeaconLayer(maplibregl, map, { label, onselect }) {
   map.on('mouseleave', LAYER, onLeave)
 
   return {
+    setVisible(v) {
+      visible = v
+      if (map.style && map.getLayer(LAYER)) map.setLayoutProperty(LAYER, 'visibility', v ? 'visible' : 'none')
+      if (!v) hover.remove()
+    },
     update(beacons) {
       const list = placed(beacons)
       current = groups(list)
       map.getSource(SOURCE)?.setData(geojson())
-      if (!fitted && list.length) {
+      if (!fitted && list.length && fitOnFirst) {
         const b = new maplibregl.LngLatBounds()
         for (const x of list) b.extend([x.lon, x.lat])
         map.fitBounds(b, { padding: 60, maxZoom: 12, duration: 0 })
         fitted = true
       }
+    },
+    // centre the map on a beacon and open its details
+    focus(hex) {
+      const g = current.find((g) => g.some((b) => b.hex_id === hex))
+      if (!g) return false
+      map.jumpTo({ center: [g[0].lon, g[0].lat], zoom: Math.max(map.getZoom(), 13) })
+      new maplibregl.Popup({ maxWidth: '320px' })
+        .setLngLat([g[0].lon, g[0].lat])
+        .setDOMContent(details(g))
+        .addTo(map)
+      return true
     },
     destroy() {
       hover.remove()
@@ -168,6 +188,8 @@ export function createBeaconLayer(maplibregl, map, { label, onselect }) {
       map.off('click', LAYER, onClick)
       map.off('mouseenter', LAYER, onEnter)
       map.off('mouseleave', LAYER, onLeave)
+      // the host may have removed the map already (its style is then gone)
+      if (!map.style) return
       if (map.getLayer(LAYER)) map.removeLayer(LAYER)
       if (map.getSource(SOURCE)) map.removeSource(SOURCE)
     },

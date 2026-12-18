@@ -2,7 +2,7 @@
   // One beacon: everything its latest frame says, and its reception history.
   // hex: the Hex ID; label: alert status in plain words; refresh: changes
   // when a new frame of this beacon arrives; onclose: back to the list.
-  let { apiBase = 'api/v1', hex, label, refresh, onclose } = $props()
+  let { apiBase = 'api/v1', hex, label, refresh, onclose, onmap = null } = $props()
 
   let detail = $state(null)
   let error = $state('')
@@ -109,6 +109,9 @@
             <dt>Radioralliement</dt><dd>{yesNo(f.homing)}</dd>
             <dt>RLS</dt><dd>{yesNo(f.rls)}</dd>
             <dt>Champ tournant</dt><dd>{f.rotating_field ?? '—'}</dd>
+          {/if}
+          {#if f.position && onmap}
+            <dt></dt><dd><button class="link" onclick={() => onmap(hex)}>voir sur la carte</button></dd>
           {/if}
           {#if f.position}
             <dt>Carte</dt>
