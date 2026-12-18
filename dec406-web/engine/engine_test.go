@@ -1,4 +1,4 @@
-package main
+package engine
 
 import (
 	"bufio"
@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/moricef/dec406/dec406-web/sqlitefile"
 )
 
 func newTestStore(t *testing.T) (*Store, *Broker) {
@@ -25,9 +27,29 @@ func newTestStore(t *testing.T) (*Store, *Broker) {
 	return s, b
 }
 
+// OpenStore opens an SQLite file for the tests, as the standalone program does.
+func OpenStore(path string, b *Broker) (*Store, error) {
+	db, err := sqlitefile.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	s, err := NewStore(db, b)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func testRoutes(s *Store, b *Broker) http.Handler {
+	mux := http.NewServeMux()
+	NewAPI(s, b).Mount(mux, "/api/v1")
+	return mux
+}
+
 func fixture(t *testing.T) [][]byte {
 	t.Helper()
-	f, err := os.Open("testdata/events.jsonl")
+	f, err := os.Open("../testdata/events.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +85,7 @@ func TestIngestAndAPI(t *testing.T) {
 	if e, err := s.Ingest(fixture(t)[1]); err != nil || e != nil {
 		t.Fatalf("duplicate: %v %v", e, err)
 	}
-	h := (&API{store: s, broker: b}).Routes()
+	h := testRoutes(s, b)
 
 	var events []map[string]any
 	getJSON(t, h, "/api/v1/events", &events)
@@ -122,7 +144,7 @@ func TestRejectsBadLines(t *testing.T) {
 
 func TestStreamAndUDP(t *testing.T) {
 	s, b := newTestStore(t)
-	srv := httptest.NewServer((&API{store: s, broker: b}).Routes())
+	srv := httptest.NewServer(testRoutes(s, b))
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/api/v1/stream")
 	if err != nil {
@@ -140,7 +162,7 @@ func TestStreamAndUDP(t *testing.T) {
 	}
 	addr := pc.LocalAddr().String()
 	pc.Close()
-	if err := listenUDP(addr, s); err != nil {
+	if _, err := ListenUDP(addr, s); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := net.Dial("udp", addr)
@@ -190,7 +212,7 @@ func event(t *testing.T, idx int, set map[string]any) []byte {
 
 func TestStationsWhileIngesting(t *testing.T) {
 	s, b := newTestStore(t)
-	h := (&API{store: s, broker: b}).Routes()
+	h := testRoutes(s, b)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -250,7 +272,7 @@ func TestLateEventsAndRestart(t *testing.T) {
 
 func TestOutOfOrderKeepsLatestValues(t *testing.T) {
 	s, b := newTestStore(t)
-	h := (&API{store: s, broker: b}).Routes()
+	h := testRoutes(s, b)
 	// the newer frame and status arrive first, older ones afterwards
 	s.Ingest(event(t, 2, map[string]any{"session_id": "o", "sequence": 9,
 		"received_at": "2026-12-18T12:00:09.000Z", "snr_db": 30.0}))
@@ -282,7 +304,7 @@ func TestMemoryDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	h := (&API{store: s}).Routes()
+	h := testRoutes(s, nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -311,7 +333,7 @@ func TestOversizeLineDoesNotStopInput(t *testing.T) {
 		"filler": strings.Repeat("x", 2_000_000)})
 	ok := event(t, 0, map[string]any{"session_id": "after", "sequence": 1})
 	in := strings.NewReader(string(big) + "\n" + string(ok) + "\n")
-	readLines(in, s, "test")
+	ReadLines(in, s, "test")
 	var n int
 	s.db.QueryRow(`SELECT COUNT(*) FROM events WHERE session = 'after'`).Scan(&n)
 	if n != 1 {
@@ -324,7 +346,7 @@ func TestOutOfRangePositionNotServed(t *testing.T) {
 	s.Ingest(event(t, 2, map[string]any{"session_id": "p", "sequence": 1,
 		"hex_id": "BADPOS", "position": map[string]any{"lat": 999, "lon": -500}}))
 	var beacons []beacon
-	getJSON(t, (&API{store: s, broker: b}).Routes(), "/api/v1/beacons", &beacons)
+	getJSON(t, testRoutes(s, b), "/api/v1/beacons", &beacons)
 	if len(beacons) != 1 || beacons[0].Lat != nil || beacons[0].Lon != nil {
 		t.Fatalf("out-of-range position served: %+v", beacons)
 	}
@@ -336,7 +358,7 @@ func TestEventFilterSeveralKinds(t *testing.T) {
 		s.Ingest(l)
 	}
 	var ev []map[string]any
-	getJSON(t, (&API{store: s, broker: b}).Routes(), "/api/v1/events?event=frame,rejected", &ev)
+	getJSON(t, testRoutes(s, b), "/api/v1/events?event=frame,rejected", &ev)
 	if len(ev) != 3 {
 		t.Fatalf("frame,rejected: %d events", len(ev))
 	}
@@ -349,7 +371,7 @@ func TestBeaconDetail(t *testing.T) {
 	}
 	s.Ingest(event(t, 2, map[string]any{"session_id": "d", "sequence": 1,
 		"received_at": "2026-12-18T12:00:00.000Z", "snr_db": 3.0}))
-	h := (&API{store: s, broker: b}).Routes()
+	h := testRoutes(s, b)
 	var d beaconDetail
 	getJSON(t, h, "/api/v1/beacons/9C97FFFE1A8F00000000000", &d)
 	if len(d.Receptions) != 2 || d.Receptions[0].SnrDb == nil || *d.Receptions[0].SnrDb == 3.0 {
@@ -382,7 +404,7 @@ func TestAlertEventsShowMailStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := (&API{store: s, broker: b}).Routes()
+	h := testRoutes(s, b)
 	var bs []beacon
 	getJSON(t, h, "/api/v1/beacons", &bs)
 	found := false
@@ -399,4 +421,16 @@ func TestAlertEventsShowMailStatus(t *testing.T) {
 	if !found || len(d.Mails) != 2 {
 		t.Fatalf("found %v, mails %d", found, len(d.Mails))
 	}
+}
+
+// Close is for the tests only: the host owns the database it gave NewStore.
+func (s *Store) Close() error { return s.db.Close() }
+
+func TestMountBesideRootHandler(t *testing.T) {
+	s, b := newTestStore(t)
+	mux := http.NewServeMux()
+	NewAPI(s, b).Mount(mux, "/api/v1")
+	mux.Handle("GET /", http.NotFoundHandler()) // panics on a pattern conflict
+	var bs []beacon
+	getJSON(t, mux, "/api/v1/beacons", &bs)
 }

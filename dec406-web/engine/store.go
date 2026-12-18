@@ -1,4 +1,7 @@
-package main
+// Package engine stores dec406 JSON Lines events and serves them over HTTP.
+// It imports no SQLite driver: the host opens the database (see NewStore),
+// so it can be embedded in a program that already uses another driver.
+package engine
 
 import (
 	"database/sql"
@@ -7,8 +10,6 @@ import (
 	"fmt"
 	"sync"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 // Event is one line of the dec406 JSON Lines stream (schema_version 1),
@@ -107,27 +108,14 @@ CREATE INDEX IF NOT EXISTS events_station ON events (station, event, ts);
 CREATE INDEX IF NOT EXISTS events_hex_ts ON events (hex_id, ts);
 `
 
-func OpenStore(path string, broker *Broker) (*Store, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
-	if err != nil {
-		return nil, err
-	}
-	// WAL lets readers work while one writer inserts; writes are serialized
-	// by s.mu and SQLite's busy timeout.
-	// An in-memory database exists per connection: keep a single one.
-	if path == ":memory:" {
-		db.SetMaxOpenConns(1)
-	} else {
-		db.SetMaxOpenConns(8)
-	}
+// NewStore creates the tables in db (an SQLite database opened by the host)
+// if needed. broker may be nil when nobody follows the live stream.
+func NewStore(db *sql.DB, broker *Broker) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
-		db.Close()
 		return nil, err
 	}
 	return &Store{db: db, broker: broker}, nil
 }
-
-func (s *Store) Close() error { return s.db.Close() }
 
 // Ingest stores one JSON line. A line already stored (same station, session
 // and sequence, e.g. a file read twice) is ignored without error.

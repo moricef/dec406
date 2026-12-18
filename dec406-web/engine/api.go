@@ -1,4 +1,4 @@
-package main
+package engine
 
 import (
 	"database/sql"
@@ -51,15 +51,19 @@ type API struct {
 	broker *Broker
 }
 
-func (a *API) Routes() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/events", a.events)
-	mux.HandleFunc("GET /api/v1/beacons", a.beacons)
-	mux.HandleFunc("GET /api/v1/beacons/{hex}", a.beacon)
-	mux.HandleFunc("GET /api/v1/stations", a.stations)
-	mux.HandleFunc("GET /api/v1/stream", a.stream)
-	mux.Handle("GET /", uiHandler())
-	return mux
+func NewAPI(store *Store, broker *Broker) *API { return &API{store: store, broker: broker} }
+
+// Mount serves the API under prefix (for example "/api/v1"):
+// prefix+"/events", "/beacons", "/beacons/{hex}", "/stations", "/stream".
+// It registers "GET prefix/", so the host may also serve "GET /".
+func (a *API) Mount(mux *http.ServeMux, prefix string) {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /events", a.events)
+	m.HandleFunc("GET /beacons", a.beacons)
+	m.HandleFunc("GET /beacons/{hex}", a.beacon)
+	m.HandleFunc("GET /stations", a.stations)
+	m.HandleFunc("GET /stream", a.stream)
+	mux.Handle("GET "+prefix+"/", http.StripPrefix(prefix, m))
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
