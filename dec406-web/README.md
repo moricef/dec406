@@ -17,7 +17,10 @@ ssh firmin tail -F /home/firmin/dec406_events.jsonl | ./dec406-web -stdin
 
 Then open http://127.0.0.1:8406/ : the station state, the receptions as they
 arrive (newest first, by reception time) and one line per beacon, with the
-alert status of each frame in plain words.
+alert status of each frame in plain words, and a map of the beacons that
+carry a position, coloured by alert status (beacons less than 100 m apart share
+one marker that lists them all). The map tiles come from OpenStreetMap, so the
+map needs Internet access; the rest of the page does not.
 
 The page is built from `ui/` (Svelte) and compiled into the binary; after
 changing it, run `npm install && npm run build` in `ui/`, then `go build` again.

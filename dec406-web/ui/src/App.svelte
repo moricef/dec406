@@ -1,11 +1,13 @@
 <script>
   import { onMount } from 'svelte'
+  import BeaconMap from './BeaconMap.svelte'
 
   const MAX_EVENTS = 300
   let events = $state([])
   let beacons = $state([])
   let stations = $state([])
-  let tab = $state(location.hash === '#balises' ? 'beacons' : 'receptions')
+  const tabs = { '#balises': 'beacons', '#carte': 'map' }
+  let tab = $state(tabs[location.hash] ?? 'receptions')
   let live = $state(false)
   let now = $state(Date.now())
 
@@ -47,7 +49,8 @@
 
   function showTab(name) {
     tab = name
-    history.replaceState(null, '', name === 'beacons' ? '#balises' : '#receptions')
+    const hash = { beacons: '#balises', map: '#carte' }[name] ?? '#receptions'
+    history.replaceState(null, '', hash)
   }
 
   onMount(() => {
@@ -144,6 +147,9 @@
   <button class:active={tab === 'beacons'} onclick={() => showTab('beacons')}>
     Balises ({beacons.length})
   </button>
+  <button class:active={tab === 'map'} onclick={() => showTab('map')}>
+    Carte
+  </button>
 </nav>
 
 <main>
@@ -174,6 +180,8 @@
         {/each}
       </tbody>
     </table>
+  {:else if tab === 'map'}
+    <BeaconMap {beacons} label={(x) => exclusionLabel[x] ?? x ?? ''} />
   {:else}
     <table>
       <thead>
