@@ -125,3 +125,19 @@
 @keyframes dec406-test-blink { 50% { background: var(--test-blink-bg); } }
 @keyframes dec406-alarm-blink { 50% { background: var(--alert-blink-bg); } }
 @media (prefers-reduced-motion: reduce) { .dec406 .alerts { animation: none; } }
+
+/* Map popups of the beacon layer: the host page's text colour (light on a
+   dark theme) must not end up on the popup's white background. graywolf's
+   map overlay colours are used when present. */
+.dec406-popup .maplibregl-popup-content {
+  background: var(--map-overlay-bg, #ffffff);
+  color: var(--map-overlay-fg, #1b232b);
+  font-size: 13px;
+}
+.dec406-popup .maplibregl-popup-tip { display: none; }
+.dec406-popup button.link {
+  font: inherit; color: var(--link, #1565c0); background: none; border: none;
+  padding: 0; margin-top: 6px; cursor: pointer; text-decoration: underline;
+}
+.dec406-popup .beacon-card + .beacon-card { margin-top: 8px; padding-top: 8px; border-top: 1px solid #ccc; }
+.dec406-popup .beacon-group { font-weight: 600; margin-bottom: 6px; }

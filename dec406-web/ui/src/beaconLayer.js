@@ -6,6 +6,8 @@
 // /beacons list; destroy() removes them. Text from the beacons is always
 // inserted as text, never as HTML.
 
+import './dec406.css'
+
 const SOURCE = 'dec406-beacons'
 const LAYER = 'dec406-beacons'
 
@@ -44,7 +46,7 @@ export function createBeaconLayer(maplibregl, map, { label, onselect, fitOnFirst
   let current = []
   let fitted = false
   let visible = true
-  const hover = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 })
+  const hover = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, className: 'dec406-popup' })
 
   function card(b) {
     const when = b.last_seen ? new Date(b.last_seen).toLocaleString('fr-FR') : '—'
@@ -123,7 +125,7 @@ export function createBeaconLayer(maplibregl, map, { label, onselect, fitOnFirst
     const g = groupAt(e)
     if (!g) return
     hover.remove()
-    new maplibregl.Popup({ maxWidth: '320px' })
+    new maplibregl.Popup({ maxWidth: '320px', className: 'dec406-popup' })
       .setLngLat([g[0].lon, g[0].lat])
       .setDOMContent(details(g))
       .addTo(map)
@@ -175,7 +177,7 @@ export function createBeaconLayer(maplibregl, map, { label, onselect, fitOnFirst
       const g = current.find((g) => g.some((b) => b.hex_id === hex))
       if (!g) return false
       map.jumpTo({ center: [g[0].lon, g[0].lat], zoom: Math.max(map.getZoom(), 13) })
-      new maplibregl.Popup({ maxWidth: '320px' })
+      new maplibregl.Popup({ maxWidth: '320px', className: 'dec406-popup' })
         .setLngLat([g[0].lon, g[0].lat])
         .setDOMContent(details(g))
         .addTo(map)
