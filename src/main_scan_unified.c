@@ -16,6 +16,7 @@
 #include "diag_log.h"
 #include "scan_alert.h"
 #include "scanner.h"
+#include "json_out.h"
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -86,14 +87,36 @@ int main(int argc, char **argv) {
      * (printf) with diagnostics (DIAG, stderr) in the wrong order. */
     setvbuf(stdout, NULL, _IOLBF, 0);
 
+    /* Options may appear anywhere; the remaining arguments are positional. */
+    const char *json_dest = NULL;
+    const char *station = getenv("DEC406_STATION");
+    int nargs = 0;
+    for (int i = 0; i < argc; i++) {
+        if (i > 0 && strcmp(argv[i], "--json") == 0 && i + 1 < argc)
+            json_dest = argv[++i];
+        else if (i > 0 && strcmp(argv[i], "--station") == 0 && i + 1 < argc)
+            station = argv[++i];
+        else
+            argv[nargs++] = argv[i];
+    }
+    argc = nargs;
+
     if (argc < 3) {
         fprintf(stderr,
-                "Usage: %s <freq_start> <freq_end> [gain] [extra]\n"
+                "Usage: %s <freq_start> <freq_end> [gain] [extra]"
+                " [--json -|file] [--station id]\n"
                 "  e.g. %s 406.0M 406.1M\n"
                 "       %s 431.9M 432.0M 15\n"
+                "       %s 406.0M 406.1M --json receptions.jsonl\n"
                 "\n"
-        "Set DEC406_BACKEND=rtl|airspy|pluto|hackrf to force a device.\n",
-                argv[0], argv[0], argv[0]);
+        "Set DEC406_BACKEND=rtl|airspy|pluto|hackrf to force a device.\n"
+        "--json - writes JSON Lines on stdout and moves the text output to stderr.\n"
+        "The station id may also come from DEC406_STATION.\n",
+                argv[0], argv[0], argv[0], argv[0]);
+        return 1;
+    }
+    if (json_dest && json_out_open(json_dest, station) != 0) {
+        fprintf(stderr, "ERROR: cannot open JSON output %s\n", json_dest);
         return 1;
     }
 
@@ -181,6 +204,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    scanner.receiver_name = using_name ? using_name : ops->name;
+    if (json_dest)
+        printf("  json    : %s%s%s\n", json_dest,
+               station && *station ? "   station " : "", station ? station : "");
     printf("  ring    : %.0f MB   (~%.1f s)\n\n",
            (double)SCANNER_RING_SAMPLES * sizeof(float complex) / 1e6,
            (double)SCANNER_RING_SAMPLES / samp_rate);
@@ -201,14 +228,18 @@ int main(int argc, char **argv) {
 
     pthread_t proc_t;
     int proc_started = pthread_create(&proc_t, NULL, process_main, &scanner) == 0;
-    if (!proc_started)
+    if (!proc_started) {
         DERR("ERROR: cannot start the detection thread\n");
+        json_out_error("cannot start the detection thread");
+    }
 
     /* A backend that loses its receiver stops the scanner by itself. */
     while (proc_started && running && scanner.running) usleep(100000);
     int failed = running != 0;
-    if (failed && proc_started)
+    if (failed && proc_started) {
         DERR("ERROR: the receiver stopped unexpectedly\n");
+        json_out_error("the receiver stopped unexpectedly");
+    }
 
     scanner_stop(&scanner);
     ops->stop(backend);
@@ -218,6 +249,11 @@ int main(int argc, char **argv) {
     /* Joins the decoders, which redirect stdout while they print a frame. */
     scanner_free(&scanner);
     printf("\nstopped — %lu ring overrun(s)\n", scanner.overruns);
+    if (json_dest) {
+        unsigned long lost = json_out_dropped();
+        json_out_close();
+        printf("json    : %lu event(s) dropped\n", lost);
+    }
 
     return failed ? 1 : 0;
 }

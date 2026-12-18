@@ -129,6 +129,7 @@ SCANNER_SRCS = \
 	$(SRC_DIR)/display_utils.c \
 	$(SRC_DIR)/fgb_iq_demod.c \
 	$(SRC_DIR)/scan_alert.c \
+	$(SRC_DIR)/json_out.c \
 	$(DSSS_SRCS)
 
 # dec406_scan - Unified scanner with auto hardware detection (Airspy → RTL-SDR → PlutoSDR)

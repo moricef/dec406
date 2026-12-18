@@ -64,6 +64,7 @@ typedef struct scanner {
     double floor_bin[SCANNER_FFT_N];
     unsigned long overruns;
     uint64_t bursts;              /* bursts queued for decoding */
+    const char *receiver_name;    /* for status events, may be NULL */
     atomic_int running;
     pthread_mutex_t decode_lock;  /* guards every field of decode_q */
     scanner_decode_queue_t decode_q[SCANNER_DECODE_TYPES];

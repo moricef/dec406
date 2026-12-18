@@ -5,6 +5,7 @@
 #include "dsss_demod.h"
 #include "fgb_iq_demod.h"
 #include "scan_alert.h"
+#include "json_out.h"
 #include <complex.h>
 #include <math.h>
 #include <pthread.h>
@@ -307,6 +308,9 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
         }
     }
     output_printf("\n");
+    json_out_reception(&rx, rx.result.valid
+                       ? scan_alert_exclusion_name(scan_alert_exclusion(&rx.result))
+                       : NULL);
 }
 
 static void queue_fgb(scanner_t *s, uint64_t start, uint64_t len,
@@ -410,6 +414,9 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
         output_printf("  FGB burst — no frame decoded (no sync/burst)\n");
     }
     output_printf("\n");
+    json_out_reception(&rx, rx.result.valid
+                       ? scan_alert_exclusion_name(scan_alert_exclusion(&rx.result))
+                       : NULL);
 }
 
 /* Discard everything queued. Caller holds decode_lock. */
@@ -623,6 +630,7 @@ void scanner_process(scanner_t *s) {
     double bcenter_sum = 0.0, bsnr = 0.0;
     int bcenter_n = 0;
     time_t last_beat = time(NULL);
+    const time_t started = last_beat;
 
     uint64_t min_burst = (uint64_t)(0.20 * s->samp_rate);
     uint64_t max_burst = (uint64_t)(1.50 * s->samp_rate);
@@ -797,6 +805,16 @@ void scanner_process(scanner_t *s) {
             unsigned long fgb_drops = s->decode_q[SCANNER_DECODE_FGB].drops;
             unsigned long sgb_drops = s->decode_q[SCANNER_DECODE_SGB].drops;
             pthread_mutex_unlock(&s->decode_lock);
+            json_status_t st = {
+                .uptime_s = difftime(now, started),
+                .receiver = s->receiver_name,
+                .bursts = s->bursts,
+                .overruns = s->overruns,
+                .fgb_drops = fgb_drops,
+                .sgb_drops = sgb_drops,
+                .noise_floor = fl / SCANNER_FFT_N,
+            };
+            json_out_status(&st);
             DIAG("[%s] monitoring — mean noise floor %.2e, overruns %lu, "
                  "decode drops FGB %lu SGB %lu\n",
                  timestr(now), fl / SCANNER_FFT_N, s->overruns,
