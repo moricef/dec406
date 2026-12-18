@@ -6,8 +6,8 @@ authors:
   - family-names: Morel
     given-names: Fabrice
     alias: F4MLV
-version: "10.2"
-date-released: 2026-10-30
+version: "10.3"
+date-released: 2026-12-18
 url: "https://github.com/moricef/dec406"
 repository-code: "https://github.com/moricef/dec406"
 license: MIT

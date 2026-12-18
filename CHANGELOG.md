@@ -1,5 +1,51 @@
 # Changelog - dec406_v10.2
 
+## Version 10.3 - 2026-12-18 - FGB and SGB reliability, decoupled scanner
+
+### FGB
+
+The carrier frequency estimate now uses the peak of the carrier spectrum
+instead of an average of phase steps, which was off by tens of hertz on a weak
+carrier or a window opening before the burst. When several bit alignments tie
+on the sync score, the one with the most energy is kept. Live 431.975 MHz test
+beacon: 5/34 before, 35/35 after; live CNES beacons: 16/16; recorded bursts:
+41/57 before, 54/57 after.
+
+The carrier search widens from +/-1 kHz to +/-4 kHz, with a 5 Hz coarse step
+then refinement. Recorded bursts decode up to +/-3.5 kHz off centre, with
+unchanged sensitivity on 1600 synthetic bursts.
+
+### SGB
+
+Some test beacons (TAC 65532) wander by several carrier turns within a burst
+and make the phase loop slip by 90 or 180 degrees. When every timing fails,
+the decoder retries with a wider loop, accepting at most 4 corrected bits.
+Frames whose corrected payload is all zero are rejected. Recorded bursts:
+TAC 65532 from 5/60 to 44/60, other SGB unchanged at 8/8.
+
+A phase slip can also yield a wrong frame that passes the BCH with 6
+corrections. Results needing 5 or 6 corrections are now set aside and used
+only if no other timing, wide loop included, gives a cleaner one. On 680
+bursts with extra phase wander: wrong frames 6 to 3, correct frames 433 to
+436; unchanged on clean and noisy bursts.
+
+### Live scanner
+
+FGB and SGB each have their own bounded queue (16 SGB, 4 FGB), decoding
+thread and drop counter, so a run of slow SGB decodes no longer delays FGB
+bursts. Replay of 5 min of CNES traffic with 7 s SGB decodes: FGB 7/8 before,
+8/8 after; FGB wait from 24-98 s to under 1 s; shutdown from 86 s to 1.7 s.
+
+`dec406_scan` exits with status 1 when the receiver is lost or the detection
+thread cannot start, so systemd restarts it. After a ring overrun, detection
+resumes from the middle of the ring, with a guard zone.
+
+### Validation
+
+Clean full build, codec suite 94/94, synthetic SGB regression and replay of
+the published real SGB recording (`make demo-real-sgb`) with zero corrected
+bits.
+
 ## Version 10.2.12 - 2026-07-12 - SGB TWC long-answer decoding
 
 The SGB rotating-field #4 decoder now honors the T.018 Answer Format Flag.

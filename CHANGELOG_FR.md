@@ -1,5 +1,55 @@
 # Changelog - dec406_v10.2
 
+## Version 10.3 - 2026-12-18 - Fiabilité FGB et SGB, scanner découplé
+
+### FGB
+
+L'estimation de la fréquence de porteuse prend maintenant le pic du spectre de
+la porteuse au lieu d'une moyenne de sauts de phase, qui se trompait de
+plusieurs dizaines de hertz sur une porteuse faible ou une fenêtre ouverte
+avant la salve. Quand plusieurs calages de bits obtiennent le même score de
+synchronisation, celui qui porte le plus d'énergie est retenu. Sur la balise
+de test 431,975 MHz en direct : 5/34 avant, 35/35 après ; balises CNES en
+direct : 16/16 ; salves enregistrées : 41/57 avant, 54/57 après.
+
+La recherche de porteuse passe de ±1 kHz à ±4 kHz, avec un pas grossier de
+5 Hz puis un affinage. Les salves enregistrées se décodent jusqu'à ±3,5 kHz du
+centre, sans perte de sensibilité sur 1600 salves synthétiques.
+
+### SGB
+
+Certaines balises de test (TAC 65532) dérivent de plusieurs tours de porteuse
+pendant la salve et font sauter la boucle de phase de 90° ou 180°. Quand tous
+les calages échouent, un nouvel essai est fait avec une boucle plus large,
+limité à 4 bits corrigés. Les trames dont la charge utile corrigée est nulle
+sont rejetées. Salves enregistrées : TAC 65532 de 5/60 à 44/60, autres SGB
+inchangées à 8/8.
+
+Un saut de phase peut aussi produire une trame fausse qui passe le BCH avec 6
+corrections. Un résultat à 5 ou 6 corrections est désormais mis de côté et
+n'est retenu que si aucun autre calage, boucle large comprise, ne donne mieux.
+Sur 680 salves à phase rendue instable : trames fausses de 6 à 3, trames justes
+de 433 à 436 ; inchangé sur les salves propres et bruitées.
+
+### Scanner temps réel
+
+FGB et SGB ont chacun leur file bornée (16 SGB, 4 FGB), leur fil de décodage
+et leur compteur de pertes, pour qu'une série de SGB longues à décoder ne
+retarde plus les FGB. Rejeu de 5 min de trafic CNES avec des décodages SGB de
+7 s : FGB 7/8 avant, 8/8 après ; attente FGB de 24-98 s à moins de 1 s ; arrêt
+de 86 s à 1,7 s.
+
+`dec406_scan` se termine avec le code 1 quand le récepteur est perdu ou que le
+fil de détection ne démarre pas, pour que systemd le relance. Après un
+débordement de l'anneau, la détection reprend au milieu de l'anneau, avec une
+zone de garde.
+
+### Validation
+
+Compilation complète sans erreur, suite du codec 94/94, régression SGB
+synthétique et rejeu de l'enregistrement SGB réel publié (`make demo-real-sgb`)
+avec zéro bit corrigé.
+
 ## Version 10.2.12 - 2026-07-12 - Décodage des réponses longues SGB TWC
 
 Le décodeur du champ tournant SGB #4 tient maintenant compte de
