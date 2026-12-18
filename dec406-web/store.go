@@ -72,12 +72,11 @@ func (e *Event) when() *string {
 	return e.Time
 }
 
-// Store keeps every event in SQLite and tracks sequence gaps per session.
+// Store keeps every event in SQLite. Missing sequence numbers are counted
+// from the stored rows, so late events and restarts are accounted for.
 type Store struct {
 	db     *sql.DB
-	mu     sync.Mutex
-	last   map[string]int64 // station|session -> last sequence
-	gaps   map[string]int64 // station -> events missing from the sequence
+	mu     sync.Mutex // serializes writes
 	broker *Broker
 }
 
@@ -104,7 +103,8 @@ CREATE TABLE IF NOT EXISTS events (
     UNIQUE (station, session, sequence)
 );
 CREATE INDEX IF NOT EXISTS events_hex ON events (hex_id);
-CREATE INDEX IF NOT EXISTS events_station ON events (station, event, id);
+CREATE INDEX IF NOT EXISTS events_station ON events (station, event, ts);
+CREATE INDEX IF NOT EXISTS events_hex_ts ON events (hex_id, ts);
 `
 
 func OpenStore(path string, broker *Broker) (*Store, error) {
@@ -112,12 +112,14 @@ func OpenStore(path string, broker *Broker) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	// WAL lets readers work while one writer inserts; writes are serialized
+	// by s.mu and SQLite's busy timeout.
+	db.SetMaxOpenConns(8)
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, last: map[string]int64{}, gaps: map[string]int64{}, broker: broker}, nil
+	return &Store{db: db, broker: broker}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -149,13 +151,6 @@ func (s *Store) Ingest(line []byte) (*Event, error) {
 		return nil, nil
 	}
 	e.ID, _ = res.LastInsertId()
-	key := e.station() + "|" + e.SessionID
-	if prev, ok := s.last[key]; ok && e.Sequence > prev+1 {
-		s.gaps[e.station()] += e.Sequence - prev - 1
-	}
-	if e.Sequence > s.last[key] {
-		s.last[key] = e.Sequence
-	}
 	if s.broker != nil {
 		s.broker.Publish(withID(e))
 	}
@@ -173,8 +168,23 @@ func withID(e *Event) []byte {
 	return b
 }
 
-func (s *Store) Gaps(station string) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.gaps[station]
+// MissingSequences counts, per station, the sequence numbers absent between
+// the lowest and highest one stored for each session.
+func (s *Store) MissingSequences() (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT station, SUM(hi - lo + 1 - n) FROM
+        (SELECT station, MIN(sequence) lo, MAX(sequence) hi, COUNT(*) n
+         FROM events GROUP BY station, session) GROUP BY station`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var st string
+		var n int64
+		if rows.Scan(&st, &n) == nil {
+			out[st] = n
+		}
+	}
+	return out, rows.Err()
 }

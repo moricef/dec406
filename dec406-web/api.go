@@ -123,16 +123,17 @@ type beacon struct {
 }
 
 // GET /api/v1/beacons: one entry per Hex ID seen in a frame event, with the
-// values of its latest frame.
+// values of its latest frame by reception time (not arrival order).
 func (a *API) beacons(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.store.db.Query(`
-        SELECT e.hex_id, e.generation, e.country_name, g.n, g.st, g.first, g.last,
-               e.frequency_hz, e.snr_db, e.alert_exclusion, e.lat, e.lon
-        FROM (SELECT hex_id, COUNT(*) n, COUNT(DISTINCT station) st,
-                     MIN(ts) first, MAX(ts) last, MAX(id) last_id
-              FROM events WHERE event = 'frame' AND hex_id IS NOT NULL
-              GROUP BY hex_id) g
-        JOIN events e ON e.id = g.last_id
+        WITH f AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY hex_id
+                                                ORDER BY ts DESC, id DESC) rn
+                   FROM events WHERE event = 'frame' AND hex_id IS NOT NULL),
+             g AS (SELECT hex_id, COUNT(*) n, COUNT(DISTINCT station) st,
+                          MIN(ts) first, MAX(ts) last FROM f GROUP BY hex_id)
+        SELECT f.hex_id, f.generation, f.country_name, g.n, g.st, g.first, g.last,
+               f.frequency_hz, f.snr_db, f.alert_exclusion, f.lat, f.lon
+        FROM f JOIN g ON g.hex_id = f.hex_id WHERE f.rn = 1
         ORDER BY g.last DESC`)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -161,15 +162,20 @@ type station struct {
 	LastStatus  json.RawMessage `json:"last_status"`
 }
 
-// GET /api/v1/stations: counters per station, its latest status event and
-// how many events never arrived (sequence gaps).
+// GET /api/v1/stations: counters per station, its latest status event (by
+// its own time, not arrival order) and how many events never arrived.
 func (a *API) stations(w http.ResponseWriter, r *http.Request) {
+	missing, err := a.store.MissingSequences()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	rows, err := a.store.db.Query(`
         SELECT station,
                SUM(event = 'frame'), SUM(event = 'rejected'), SUM(event = 'error'),
-               MAX(ingested_at),
+               MAX(ts),
                (SELECT raw FROM events s WHERE s.station = e.station AND s.event = 'status'
-                ORDER BY s.id DESC LIMIT 1)
+                ORDER BY s.ts DESC, s.id DESC LIMIT 1)
         FROM events e GROUP BY station ORDER BY station`)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -186,7 +192,7 @@ func (a *API) stations(w http.ResponseWriter, r *http.Request) {
 			} else {
 				s.LastStatus = json.RawMessage("null")
 			}
-			s.MissingSeq = a.store.Gaps(s.StationID)
+			s.MissingSeq = missing[s.StationID]
 			out = append(out, s)
 		}
 	}

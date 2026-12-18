@@ -95,7 +95,8 @@ func TestIngestAndAPI(t *testing.T) {
 	if len(stations) != 1 || stations[0].Frames != 2 || stations[0].Rejected != 1 {
 		t.Fatalf("stations: %+v", stations)
 	}
-	// session 028c...: sequences 1, 2, 5 -> 3 and 4 missing
+	// session 028c...: sequences 1, 2, 5 -> 3 and 4 missing; session 025b...
+	// has a single event
 	if stations[0].MissingSeq != 2 {
 		t.Fatalf("missing sequences: %d", stations[0].MissingSeq)
 	}
@@ -169,5 +170,107 @@ func TestStreamAndUDP(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("no event on the stream after a UDP datagram")
+	}
+}
+
+// event returns a fixture line with some fields replaced.
+func event(t *testing.T, idx int, set map[string]any) []byte {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(fixture(t)[idx], &m); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range set {
+		m[k] = v
+	}
+	b, _ := json.Marshal(m)
+	return b
+}
+
+func TestStationsWhileIngesting(t *testing.T) {
+	s, b := newTestStore(t)
+	h := (&API{store: s, broker: b}).Routes()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 1; i <= 300; i++ {
+			s.Ingest(event(t, 0, map[string]any{"session_id": "load", "sequence": i}))
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		ok := make(chan struct{})
+		go func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/stations", nil))
+			close(ok)
+		}()
+		select {
+		case <-ok:
+		case <-time.After(3 * time.Second):
+			t.Fatal("/api/v1/stations blocked while events were being stored")
+		}
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ingestion blocked")
+	}
+}
+
+func TestLateEventsAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	missing := func(s *Store) int64 {
+		m, err := s.MissingSequences()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m["(unnamed)"]
+	}
+	s, _ := OpenStore(path, nil)
+	for _, q := range []int{1, 2, 5} {
+		s.Ingest(event(t, 0, map[string]any{"session_id": "late", "sequence": q}))
+	}
+	if n := missing(s); n != 2 {
+		t.Fatalf("missing before late events: %d", n)
+	}
+	s.Close()
+	s, _ = OpenStore(path, nil)
+	defer s.Close()
+	if n := missing(s); n != 2 {
+		t.Fatalf("missing after restart: %d", n)
+	}
+	for _, q := range []int{3, 4} {
+		s.Ingest(event(t, 0, map[string]any{"session_id": "late", "sequence": q}))
+	}
+	if n := missing(s); n != 0 {
+		t.Fatalf("missing after late events: %d", n)
+	}
+}
+
+func TestOutOfOrderKeepsLatestValues(t *testing.T) {
+	s, b := newTestStore(t)
+	h := (&API{store: s, broker: b}).Routes()
+	// the newer frame and status arrive first, older ones afterwards
+	s.Ingest(event(t, 2, map[string]any{"session_id": "o", "sequence": 9,
+		"received_at": "2026-12-18T12:00:09.000Z", "snr_db": 30.0}))
+	s.Ingest(event(t, 0, map[string]any{"session_id": "o", "sequence": 10,
+		"time": "2026-12-18T12:00:10.000Z", "uptime_s": 999}))
+	s.Ingest(event(t, 2, map[string]any{"session_id": "o", "sequence": 1,
+		"received_at": "2026-12-18T12:00:01.000Z", "snr_db": 5.0}))
+	s.Ingest(event(t, 0, map[string]any{"session_id": "o", "sequence": 2,
+		"time": "2026-12-18T12:00:02.000Z", "uptime_s": 1}))
+
+	var beacons []beacon
+	getJSON(t, h, "/api/v1/beacons", &beacons)
+	if len(beacons) != 1 || beacons[0].LastSnr == nil || *beacons[0].LastSnr != 30.0 ||
+		*beacons[0].LastSeen != "2026-12-18T12:00:09.000Z" {
+		t.Fatalf("beacon latest values: %+v", beacons)
+	}
+	var stations []station
+	getJSON(t, h, "/api/v1/stations", &stations)
+	var st map[string]any
+	json.Unmarshal(stations[0].LastStatus, &st)
+	if st["uptime_s"].(float64) != 999 {
+		t.Fatalf("latest status: %v", st)
 	}
 }
