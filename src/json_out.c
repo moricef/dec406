@@ -19,7 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DEC406_VERSION "10.3"
+#define DEC406_VERSION "10.4"
 #define LINE_MAX_BYTES 4096
 #define CLOSE_GRACE_MS 2000   /* time left to a stalled reader at shutdown */
 

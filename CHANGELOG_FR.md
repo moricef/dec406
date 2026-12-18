@@ -1,6 +1,6 @@
 # Changelog - dec406_v10.2
 
-## En cours (après 10.3) - sortie structurée, alertes, JSON
+## Version 10.4 - 2026-12-18 - Sortie structurée, alertes, JSON, binaires portables
 
 - Résultats structurés (`include/dec406_result.h`) remplis par les décodeurs
   et le scanner, sans changement de l'affichage.
@@ -13,6 +13,8 @@
 - `dec406_scan --json` : événements JSON Lines (`frame`, `rejected`, `status`,
   `error`) vers la sortie standard, un fichier ou l'UDP, jusqu'à quatre sorties,
   sans jamais bloquer le décodage. Schéma : `docs/json_events.schema.json`.
+- Compilation : récepteurs facultatifs selon les bibliothèques installées,
+  `make dist` pour des binaires portables (sans AVX) et leur archive.
 
 ## Version 10.3 - 2026-12-18 - Fiabilité FGB et SGB, scanner découplé
 
