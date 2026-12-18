@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import BeaconMap from './BeaconMap.svelte'
   import BeaconDetail from './BeaconDetail.svelte'
+  import * as alerts from './alerts.js'
 
   const MAX_EVENTS = 300
   let events = $state([])
@@ -15,6 +16,29 @@
   let tab = $state(tabs[location.hash] ?? 'receptions')
   let live = $state(false)
   let now = $state(Date.now())
+  let sound = $state(alerts.settings.sound)
+  let notif = $state(alerts.notificationState())
+  let ackTick = $state(0)
+  const activeAlerts = $derived.by(() => {
+    ackTick
+    return beacons.filter((b) => b.alert_exclusion === 'eligible' &&
+                                 !alerts.isAcknowledged(b.hex_id, b.last_seen))
+  })
+
+  function acknowledge(b) {
+    alerts.acknowledge(b.hex_id, b.last_seen)
+    ackTick++
+  }
+
+  function toggleSound() {
+    sound = !sound
+    alerts.setSound(sound)
+    if (sound) alerts.beep()
+  }
+
+  async function askNotifications() {
+    notif = await alerts.enableNotifications()
+  }
 
   const exclusionLabel = {
     eligible: 'alertable',
@@ -81,6 +105,10 @@
     src.onerror = () => (live = false)
     src.onmessage = (m) => {
       const e = JSON.parse(m.data)
+      if (alerts.isAlertable(e) && !alerts.isAcknowledged(e.hex_id, e.received_at)) {
+        alerts.beep()
+        alerts.notify(e)
+      }
       if (isReception(e)) {
         events = [e, ...events].sort(byReception).slice(0, MAX_EVENTS)
       }
@@ -162,7 +190,33 @@
       <div class="station">aucune station pour l'instant</div>
     {/each}
   </div>
+  <div class="alert-controls">
+    <label><input type="checkbox" checked={sound} onchange={toggleSound} /> son</label>
+    {#if notif === 'default'}
+      <button class="small" onclick={askNotifications}>activer les notifications</button>
+    {:else if notif === 'denied'}
+      <span class="muted">notifications refusées par le navigateur</span>
+    {:else if notif === 'granted'}
+      <span class="muted">notifications actives</span>
+    {/if}
+  </div>
 </header>
+
+{#if activeAlerts.length}
+  <section class="alerts" role="alert">
+    <strong>{activeAlerts.length} balise(s) potentiellement en détresse</strong>
+    {#each activeAlerts as b (b.hex_id)}
+      <div class="alert-line">
+        <button class="link" onclick={() => openBeacon(b.hex_id)}>{b.hex_id}</button>
+        <span>{b.generation ?? ''} {b.country_name ?? ''}</span>
+        <span>{b.last_frequency_hz == null ? '' : `${(b.last_frequency_hz / 1e6).toFixed(4)} MHz`}</span>
+        <span>{b.lat == null ? 'sans position' : `${b.lat.toFixed(5)}, ${b.lon.toFixed(5)}`}</span>
+        <span>dernière réception il y a {age(b.last_seen)}, {b.frames} trame(s)</span>
+        <button class="small" onclick={() => acknowledge(b)}>acquitter</button>
+      </div>
+    {/each}
+  </section>
+{/if}
 
 <nav>
   <button class:active={tab === 'receptions'} onclick={() => showTab('receptions')}>

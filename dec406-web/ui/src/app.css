@@ -94,3 +94,15 @@ button.link {
   cursor: pointer;
   text-decoration: underline;
 }
+
+.alert-controls { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+button.small {
+  font: inherit; font-size: 13px; color: var(--fg); background: var(--head);
+  border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer;
+}
+.muted { color: var(--muted); }
+.alerts {
+  margin: 10px 16px 0; padding: 10px 12px; border: 2px solid var(--warn);
+  border-radius: 6px; background: var(--alert-bg);
+}
+.alert-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 6px; }
