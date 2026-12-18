@@ -1,0 +1,4 @@
+dec406-web
+*.db
+*.db-wal
+*.db-shm

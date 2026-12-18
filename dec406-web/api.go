@@ -1,0 +1,223 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// Broker fans new events out to the live (Server-Sent Events) clients. A
+// client that does not keep up loses events rather than slowing ingestion.
+type Broker struct {
+	mu      sync.Mutex
+	clients map[chan []byte]struct{}
+}
+
+func NewBroker() *Broker { return &Broker{clients: map[chan []byte]struct{}{}} }
+
+func (b *Broker) Subscribe() chan []byte {
+	ch := make(chan []byte, 64)
+	b.mu.Lock()
+	b.clients[ch] = struct{}{}
+	b.mu.Unlock()
+	return ch
+}
+
+func (b *Broker) Unsubscribe(ch chan []byte) {
+	b.mu.Lock()
+	delete(b.clients, ch)
+	b.mu.Unlock()
+}
+
+func (b *Broker) Publish(ev []byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch := range b.clients {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+type API struct {
+	store  *Store
+	broker *Broker
+}
+
+func (a *API) Routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/events", a.events)
+	mux.HandleFunc("GET /api/v1/beacons", a.beacons)
+	mux.HandleFunc("GET /api/v1/stations", a.stations)
+	mux.HandleFunc("GET /api/v1/stream", a.stream)
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func intParam(r *http.Request, name string, def, max int64) int64 {
+	v, err := strconv.ParseInt(r.URL.Query().Get(name), 10, 64)
+	if err != nil || v < 1 {
+		return def
+	}
+	if max > 0 && v > max {
+		return max
+	}
+	return v
+}
+
+// GET /api/v1/events?limit=100&before_id=N&station=S&event=frame
+// Newest first; each item is the event as dec406 wrote it, plus "id".
+func (a *API) events(w http.ResponseWriter, r *http.Request) {
+	q := `SELECT id, raw FROM events WHERE id < ?`
+	args := []any{intParam(r, "before_id", 1<<62, 0)}
+	if st := r.URL.Query().Get("station"); st != "" {
+		q += ` AND station = ?`
+		args = append(args, st)
+	}
+	if ev := r.URL.Query().Get("event"); ev != "" {
+		q += ` AND event = ?`
+		args = append(args, ev)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, intParam(r, "limit", 100, 1000))
+	rows, err := a.store.db.Query(q, args...)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	out := []json.RawMessage{}
+	for rows.Next() {
+		var e Event
+		var raw string
+		if rows.Scan(&e.ID, &raw) == nil {
+			e.Raw = json.RawMessage(raw)
+			out = append(out, withID(&e))
+		}
+	}
+	writeJSON(w, out)
+}
+
+type beacon struct {
+	HexID          string   `json:"hex_id"`
+	Generation     *string  `json:"generation"`
+	CountryName    *string  `json:"country_name"`
+	Frames         int64    `json:"frames"`
+	Stations       int64    `json:"stations"`
+	FirstSeen      *string  `json:"first_seen"`
+	LastSeen       *string  `json:"last_seen"`
+	LastFrequency  *float64 `json:"last_frequency_hz"`
+	LastSnr        *float64 `json:"last_snr_db"`
+	AlertExclusion *string  `json:"alert_exclusion"`
+	Lat            *float64 `json:"lat"`
+	Lon            *float64 `json:"lon"`
+}
+
+// GET /api/v1/beacons: one entry per Hex ID seen in a frame event, with the
+// values of its latest frame.
+func (a *API) beacons(w http.ResponseWriter, r *http.Request) {
+	rows, err := a.store.db.Query(`
+        SELECT e.hex_id, e.generation, e.country_name, g.n, g.st, g.first, g.last,
+               e.frequency_hz, e.snr_db, e.alert_exclusion, e.lat, e.lon
+        FROM (SELECT hex_id, COUNT(*) n, COUNT(DISTINCT station) st,
+                     MIN(ts) first, MAX(ts) last, MAX(id) last_id
+              FROM events WHERE event = 'frame' AND hex_id IS NOT NULL
+              GROUP BY hex_id) g
+        JOIN events e ON e.id = g.last_id
+        ORDER BY g.last DESC`)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	out := []beacon{}
+	for rows.Next() {
+		var b beacon
+		if rows.Scan(&b.HexID, &b.Generation, &b.CountryName, &b.Frames, &b.Stations,
+			&b.FirstSeen, &b.LastSeen, &b.LastFrequency, &b.LastSnr, &b.AlertExclusion,
+			&b.Lat, &b.Lon) == nil {
+			out = append(out, b)
+		}
+	}
+	writeJSON(w, out)
+}
+
+type station struct {
+	StationID   string          `json:"station_id"`
+	Frames      int64           `json:"frames"`
+	Rejected    int64           `json:"rejected"`
+	Errors      int64           `json:"errors"`
+	MissingSeq  int64           `json:"missing_sequences"`
+	LastEventAt *string         `json:"last_event_at"`
+	LastStatus  json.RawMessage `json:"last_status"`
+}
+
+// GET /api/v1/stations: counters per station, its latest status event and
+// how many events never arrived (sequence gaps).
+func (a *API) stations(w http.ResponseWriter, r *http.Request) {
+	rows, err := a.store.db.Query(`
+        SELECT station,
+               SUM(event = 'frame'), SUM(event = 'rejected'), SUM(event = 'error'),
+               MAX(ingested_at),
+               (SELECT raw FROM events s WHERE s.station = e.station AND s.event = 'status'
+                ORDER BY s.id DESC LIMIT 1)
+        FROM events e GROUP BY station ORDER BY station`)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	out := []station{}
+	for rows.Next() {
+		var s station
+		var status sql.NullString
+		if rows.Scan(&s.StationID, &s.Frames, &s.Rejected, &s.Errors, &s.LastEventAt, &status) == nil {
+			if status.Valid {
+				s.LastStatus = json.RawMessage(status.String)
+			} else {
+				s.LastStatus = json.RawMessage("null")
+			}
+			s.MissingSeq = a.store.Gaps(s.StationID)
+			out = append(out, s)
+		}
+	}
+	writeJSON(w, out)
+}
+
+// GET /api/v1/stream: Server-Sent Events, one "data:" line per new event.
+func (a *API) stream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	ch := a.broker.Subscribe()
+	defer a.broker.Unsubscribe(ch)
+	fmt.Fprint(w, ": dec406-web\n\n")
+	flusher.Flush()
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev := <-ch:
+			fmt.Fprintf(w, "data: %s\n\n", ev)
+			flusher.Flush()
+		case <-tick.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}
