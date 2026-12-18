@@ -274,3 +274,32 @@ func TestOutOfOrderKeepsLatestValues(t *testing.T) {
 		t.Fatalf("latest status: %v", st)
 	}
 }
+
+func TestMemoryDatabase(t *testing.T) {
+	s, err := OpenStore(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := (&API{store: s}).Routes()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 1; i <= 100; i++ {
+			if _, err := s.Ingest(event(t, 0, map[string]any{"session_id": "m", "sequence": i})); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		var st []station
+		getJSON(t, h, "/api/v1/stations", &st)
+	}
+	<-done
+	var st []station
+	getJSON(t, h, "/api/v1/stations", &st)
+	if len(st) != 1 || st[0].MissingSeq != 0 {
+		t.Fatalf("in-memory stations: %+v", st)
+	}
+}

@@ -114,7 +114,12 @@ func OpenStore(path string, broker *Broker) (*Store, error) {
 	}
 	// WAL lets readers work while one writer inserts; writes are serialized
 	// by s.mu and SQLite's busy timeout.
-	db.SetMaxOpenConns(8)
+	// An in-memory database exists per connection: keep a single one.
+	if path == ":memory:" {
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(8)
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
