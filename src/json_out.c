@@ -255,16 +255,15 @@ static void *writer_main(void *arg) {
          * without reading can then delay shutdown by CLOSE_GRACE_MS only. */
         size_t len = strlen(line), off = 0;
         while (!broken && off < len) {
+            /* The deadline also applies to a slow reader that keeps up. */
+            pthread_mutex_lock(&J.lock);
+            int give_up = J.stop && stop_deadline_passed();
+            pthread_mutex_unlock(&J.lock);
+            if (give_up) { broken = 1; break; }
             struct pollfd pfd = { .fd = J.fd, .events = POLLOUT };
             int pr = poll(&pfd, 1, 200);
             if (pr < 0 && errno == EINTR) continue;
-            if (pr == 0) {
-                pthread_mutex_lock(&J.lock);
-                int give_up = J.stop && stop_deadline_passed();
-                pthread_mutex_unlock(&J.lock);
-                if (give_up) broken = 1;
-                continue;
-            }
+            if (pr == 0) continue;
             if (pr < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
                 broken = 1;
                 break;
@@ -305,10 +304,15 @@ static void copy_utf8(char *dst, size_t size, const char *src) {
     size_t o = 0;
     const unsigned char *s = (const unsigned char *)src;
     while (*s && o + 1 < size) {
-        int len = *s < 0x80 ? 1 : (*s & 0xE0) == 0xC0 ? 2 :
-                  (*s & 0xF0) == 0xE0 ? 3 : (*s & 0xF8) == 0xF0 ? 4 : 0;
+        /* RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF */
+        int len = *s < 0x80 ? 1 : (*s >= 0xC2 && *s <= 0xDF) ? 2 :
+                  (*s >= 0xE0 && *s <= 0xEF) ? 3 : (*s >= 0xF0 && *s <= 0xF4) ? 4 : 0;
         int ok = len > 0;
         for (int i = 1; ok && i < len; i++) ok = (s[i] & 0xC0) == 0x80;
+        if (ok && len == 3 && *s == 0xE0 && s[1] < 0xA0) ok = 0;
+        if (ok && len == 3 && *s == 0xED && s[1] > 0x9F) ok = 0;
+        if (ok && len == 4 && *s == 0xF0 && s[1] < 0x90) ok = 0;
+        if (ok && len == 4 && *s == 0xF4 && s[1] > 0x8F) ok = 0;
         if (!ok) { dst[o++] = '?'; s++; continue; }
         if (o + (size_t)len >= size) break;
         memcpy(dst + o, s, (size_t)len);

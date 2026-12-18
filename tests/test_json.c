@@ -7,6 +7,8 @@
  * With a file argument, the formatted events are also written there, one per
  * line, for an external JSON validity check. */
 #include <pthread.h>
+#include <signal.h>
+#include <sys/types.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -174,6 +176,50 @@ int main(int argc, char **argv) {
             unlink(f);
         } else {
             check("json_out_open file", 0);
+        }
+    }
+
+    fprintf(stderr, "Invalid UTF-8 in the station id\n");
+    {
+        const char *f = "test_json_utf8.jsonl";
+        unlink(f);
+        /* overlong '/', surrogate, above U+10FFFF, valid e-acute */
+        if (json_out_open(f, "\xC0\xAF|\xED\xA0\x80|\xF4\x90\x80\x80|\xC3\xA9") == 0) {
+            json_out_error("utf8");
+            json_out_close();
+            FILE *in = fopen(f, "r");
+            char l[4096] = "";
+            if (in) { if (!fgets(l, sizeof l, in)) l[0] = 0; fclose(in); }
+            check("invalid sequences replaced, valid kept",
+                  strstr(l, "\"station_id\":\"??|???|????|\xC3\xA9\"") != NULL);
+            unlink(f);
+        }
+    }
+
+    fprintf(stderr, "Shutdown with a slow but active reader\n");
+    {
+        int p3[2];
+        if (pipe(p3) == 0) {
+            int keep = dup(STDOUT_FILENO);
+            dup2(p3[1], STDOUT_FILENO);
+            close(p3[1]);
+            if (json_out_open("-", "T") == 0) {
+                for (int i = 0; i < 5000; i++) json_out_error("slow");
+                pid_t child = fork();
+                if (child == 0) {           /* drains 512 bytes every 50 ms */
+                    char b[512];
+                    for (;;) { if (read(p3[0], b, sizeof b) <= 0) _exit(0); usleep(50000); }
+                }
+                struct timespec t0;
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                json_out_close();
+                double ms = ms_since(&t0);
+                check("close returns within 3 s with a slow reader", ms < 3000.0);
+                kill(child, SIGKILL);
+            }
+            close(p3[0]);
+            dup2(keep, STDOUT_FILENO);
+            close(keep);
         }
     }
 
