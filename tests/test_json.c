@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -215,7 +216,10 @@ int main(int argc, char **argv) {
                 json_out_close();
                 double ms = ms_since(&t0);
                 check("close returns within 3 s with a slow reader", ms < 3000.0);
-                kill(child, SIGKILL);
+                if (child > 0) {
+                    kill(child, SIGKILL);
+                    waitpid(child, NULL, 0);
+                }
             }
             close(p3[0]);
             dup2(keep, STDOUT_FILENO);
