@@ -15,6 +15,15 @@ cd dec406-web && go build -o dec406-web .
 ssh firmin tail -F /home/firmin/dec406_events.jsonl | ./dec406-web -stdin
 ```
 
+Then open http://127.0.0.1:8406/ : the station state, the receptions as they
+arrive (newest first, by reception time) and one line per beacon, with the
+alert status of each frame in plain words.
+
+The page is built from `ui/` (Svelte) and compiled into the binary; after
+changing it, run `npm install && npm run build` in `ui/`, then `go build` again.
+`npm run dev` in `ui/` serves it with live reload and forwards `/api` to a
+dec406-web running on 127.0.0.1:8406.
+
 Options: `-http` (default `127.0.0.1:8406`, local access only), `-udp ADDR`,
 `-stdin`, `-db FILE` (default `dec406.db`). Both sources can be used at once.
 

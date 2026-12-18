@@ -55,6 +55,7 @@ func (a *API) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/beacons", a.beacons)
 	mux.HandleFunc("GET /api/v1/stations", a.stations)
 	mux.HandleFunc("GET /api/v1/stream", a.stream)
+	mux.Handle("GET /", uiHandler())
 	return mux
 }
 

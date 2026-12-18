@@ -1,0 +1,86 @@
+:root {
+  --bg: #ffffff;
+  --fg: #1b232b;
+  --muted: #5b6670;
+  --line: #d8dde2;
+  --head: #f2f4f6;
+  --ok: #1f7a3a;
+  --warn: #b3261e;
+  --rejected: #8a8f94;
+  --alert-bg: #fde8e6;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14181c;
+    --fg: #e4e8ec;
+    --muted: #98a2ab;
+    --line: #2c333a;
+    --head: #1d2227;
+    --ok: #5cc27a;
+    --warn: #ff8a80;
+    --rejected: #6d747a;
+    --alert-bg: #4a1f1c;
+  }
+}
+
+body { margin: 0; background: var(--bg); }
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 { margin: 0; font-size: 20px; }
+
+.live { color: var(--warn); }
+.live.on { color: var(--ok); }
+
+.stations { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.station {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.station.stale { border-color: var(--warn); }
+.warn { color: var(--warn); }
+
+nav { display: flex; gap: 4px; padding: 8px 16px 0; }
+nav button {
+  font: inherit;
+  color: var(--fg);
+  background: none;
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+nav button.active { background: var(--head); font-weight: 600; }
+
+main { padding: 0 16px 16px; overflow-x: auto; }
+
+table { border-collapse: collapse; width: 100%; }
+th, td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+thead th { position: sticky; top: 0; background: var(--head); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.mono { font-family: ui-monospace, 'DejaVu Sans Mono', monospace; }
+tr.rejected { color: var(--rejected); }
+tr.alertable { background: var(--alert-bg); font-weight: 600; }
