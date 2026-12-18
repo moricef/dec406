@@ -92,6 +92,7 @@ int main(int argc, char **argv) {
     int n_json = 0;
     const char *station = getenv("DEC406_STATION");
     const char *mail_config = "data/config_mail.txt";
+    int alert_json = 0;
     int nargs = 0;
     for (int i = 0; i < argc; i++) {
         if (i > 0 && strcmp(argv[i], "--json") == 0 && i + 1 < argc) {
@@ -105,6 +106,14 @@ int main(int argc, char **argv) {
             station = argv[++i];
         else if (i > 0 && strcmp(argv[i], "--mail-config") == 0 && i + 1 < argc)
             mail_config = argv[++i];
+        else if (i > 0 && strcmp(argv[i], "--alert-delivery") == 0 && i + 1 < argc) {
+            const char *d = argv[++i];
+            if (strcmp(d, "json") == 0) alert_json = 1;
+            else if (strcmp(d, "mail") != 0) {
+                fprintf(stderr, "ERROR: --alert-delivery mail|json\n");
+                return 1;
+            }
+        }
         else
             argv[nargs++] = argv[i];
     }
@@ -113,7 +122,8 @@ int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr,
                 "Usage: %s <freq_start> <freq_end> [gain] [extra]"
-                " [--json -|file|udp://host:port]... [--station id] [--mail-config file]\n"
+                " [--json -|file|udp://host:port]... [--station id] [--mail-config file]"
+                " [--alert-delivery mail|json]\n"
                 "  e.g. %s 406.0M 406.1M\n"
                 "       %s 431.9M 432.0M 15\n"
                 "       %s 406.0M 406.1M --json receptions.jsonl --json udp://192.168.1.50:4060\n"
@@ -122,7 +132,9 @@ int main(int argc, char **argv) {
         "--json - writes JSON Lines on stdout and moves the text output to stderr;\n"
         "--json may be repeated, every event goes to every output.\n"
         "The station id may also come from DEC406_STATION.\n"
-        "--mail-config: alert mail settings (default data/config_mail.txt).\n",
+        "--mail-config: alert mail settings (default data/config_mail.txt).\n"
+        "--alert-delivery json: alerts become JSON alert events (status requested,\n"
+        "  with the mail subject and text) for the JSON reader to send; no sendemail.\n",
                 argv[0], argv[0], argv[0], argv[0]);
         return 1;
     }
@@ -209,9 +221,19 @@ int main(int argc, char **argv) {
     if (span > samp_rate)
         DWARN("WARNING: band span %.0f Hz > sample rate %u Hz\n", span, samp_rate);
 
-    int alerts_ok = (scan_alert_load_config(mail_config) == 0);
-    printf("  alerts  : %s\n", alerts_ok ? "enabled" : "disabled");
-    if (alerts_ok) scan_alert_print_config_summary();
+    if (alert_json && !n_json) {
+        fprintf(stderr, "ERROR: --alert-delivery json needs a --json output\n");
+        return 1;
+    }
+    int alerts_ok;
+    if (alert_json) {
+        scan_alert_set_json_delivery();
+        alerts_ok = 1;
+    } else {
+        alerts_ok = (scan_alert_load_config(mail_config) == 0);
+    }
+    printf("  alerts  : %s\n", !alerts_ok ? "disabled" : alert_json ? "enabled, sent by the JSON reader" : "enabled");
+    if (alerts_ok && !alert_json) scan_alert_print_config_summary();
     printf("\n");
     fflush(stdout);
 

@@ -54,9 +54,16 @@ typedef struct {
     int test_mode;         /* DEC406_ALERT_TEST was set */
     const char *status;
     int exit_code;
+    const char *subject;   /* "requested" only: the mail to send */
+    const char *body;
 } scan_alert_report_t;
 typedef void (*scan_alert_reporter_fn)(const scan_alert_report_t *r);
 void scan_alert_set_reporter(scan_alert_reporter_fn fn);
+
+/* Alerts are not mailed by sendemail but reported once with status
+ * "requested", subject and body, for the program reading the JSON events
+ * to send. Turns alerts on without a mail settings file. */
+void scan_alert_set_json_delivery(void);
 
 /* Same as scan_alert_send with the Hex ID given instead of read from the text. */
 int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,

@@ -394,10 +394,18 @@ static scan_alert_reporter_fn reporter = NULL;
 
 void scan_alert_set_reporter(scan_alert_reporter_fn fn) { reporter = fn; }
 
+static int deliver_json = 0;
+
+void scan_alert_set_json_delivery(void) {
+    deliver_json = 1;
+    alerts_enabled = 1;
+}
+
 static void report(unsigned id, const char *type, const char *hex_id,
-                   double freq_mhz, int test_mode, const char *status, int exit_code) {
+                   double freq_mhz, int test_mode, const char *status, int exit_code,
+                   const char *subject, const char *body) {
     if (!reporter) return;
-    scan_alert_report_t r = { id, type, hex_id, freq_mhz, test_mode, status, exit_code };
+    scan_alert_report_t r = { id, type, hex_id, freq_mhz, test_mode, status, exit_code, subject, body };
     reporter(&r);
 }
 
@@ -422,7 +430,7 @@ static void *mail_main(void *arg) {
         DWARN("scan_alert: sending the %s alert for %s failed (exit %d)\n",
               j->type, j->hex_id, code);
     report(j->id, j->type, j->hex_id, j->freq_mhz, j->test_mode,
-           code == 0 ? "sent" : "failed", code);
+           code == 0 ? "sent" : "failed", code, NULL, NULL);
     free(j);
     return NULL;
 }
@@ -448,29 +456,21 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
     char utc[64];
     strftime(utc, sizeof utc, "%Y-%m-%d %H:%M:%S UTC", &tm_utc);
 
-    /* Unique body file name: sendemail runs in the background so we may
-     * fire multiple alerts before the previous one finishes — would
-     * otherwise overwrite the in-flight body. */
-    static unsigned counter = 0;
-    char body_path[96];
-    snprintf(body_path, sizeof body_path,
-             "/tmp/scan406_mail_%d_%lld_%u.txt",
-             (int)getpid(), (long long)now, ++counter);
-    FILE *fp = fopen(body_path, "w");
-    if (!fp) {
-        DWARN("scan_alert: cannot open %s\n", body_path);
-        return -1;
-    }
-
     char hex[256];
     bits_to_hex(bits, n_bits, hex);
 
+    char *text = NULL;
+    size_t text_len = 0;
+    FILE *ms = open_memstream(&text, &text_len);
+    if (!ms) {
+        report(id, type, hex_id, freq_mhz, scan_alert_test_mode(), "failed", -1, NULL, NULL);
+        return -1;
+    }
     if (scan_alert_test_mode())
-        fprintf(fp,
+        fprintf(ms,
                 "*** DEC406_ALERT_TEST — alert filters bypassed.\n"
                 "*** This is NOT a distress alert.\n\n");
-
-    fprintf(fp,
+    fprintf(ms,
             "Date     : %s\n"
             "Type     : %s\n"
             "Frequence: %.4f MHz\n"
@@ -479,19 +479,42 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
             "\n"
             "%s",
             utc, type, freq_mhz, snr_db, hex, body_text);
-    fclose(fp);
+    fclose(ms);
 
-    /* sendemail runs in a detached thread (mail_main) so the TLS handshake
-     * doesn't block the decode pipeline (caused ring overruns on SGB bursts). */
     char subject[128];
     snprintf(subject, sizeof subject,
              "%sAlerte_Balise_406 [%s] f=%.4f MHz",
              scan_alert_test_mode() ? "[TEST] " : "", type, freq_mhz);
 
+    /* The program reading the JSON events sends the mail (graywolf). */
+    if (deliver_json) {
+        report(id, type, hex_id, freq_mhz, scan_alert_test_mode(), "requested", 0, subject, text);
+        free(text);
+        return 0;
+    }
+
+    /* Unique body file name: several alerts may be in flight at once. */
+    static unsigned counter = 0;
+    char body_path[96];
+    snprintf(body_path, sizeof body_path,
+             "/tmp/scan406_mail_%d_%lld_%u.txt",
+             (int)getpid(), (long long)now, ++counter);
+    FILE *fp = fopen(body_path, "w");
+    if (!fp) {
+        DWARN("scan_alert: cannot open %s\n", body_path);
+        free(text);
+        return -1;
+    }
+    fputs(text, fp);
+    fclose(fp);
+    free(text);
+
+    /* sendemail runs in a detached thread (mail_main) so the TLS handshake
+     * doesn't block the decode pipeline (caused ring overruns on SGB bursts). */
     mail_job_t *j = calloc(1, sizeof *j);
     if (!j) {
         unlink(body_path);
-        report(id, type, hex_id, freq_mhz, scan_alert_test_mode(), "failed", -1);
+        report(id, type, hex_id, freq_mhz, scan_alert_test_mode(), "failed", -1, NULL, NULL);
         return -1;
     }
     j->id = id;
@@ -507,7 +530,7 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
              smtp_user, subject, recipients, smtp_server,
              body_path, smtp_user, smtp_pass);
 
-    report(id, type, hex_id, freq_mhz, j->test_mode, "sending", 0);
+    report(id, type, hex_id, freq_mhz, j->test_mode, "sending", 0, NULL, NULL);
     pthread_t th;
     pthread_attr_t at;
     pthread_attr_init(&at);
@@ -517,7 +540,7 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
     if (!started) {
         DWARN("scan_alert: cannot start the mail thread for %.4f MHz\n", freq_mhz);
         unlink(body_path);
-        report(id, type, hex_id, freq_mhz, j->test_mode, "failed", -1);
+        report(id, type, hex_id, freq_mhz, j->test_mode, "failed", -1, NULL, NULL);
         free(j);
         return -1;
     }

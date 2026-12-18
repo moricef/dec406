@@ -583,12 +583,15 @@ void json_out_error(const char *what) {
     pthread_mutex_unlock(&J.lock);
 }
 
+/* An alert line may carry the whole mail text: it gets a larger buffer. */
+#define ALERT_LINE_MAX 16384
+
 void json_out_alert(const scan_alert_report_t *r) {
     if (!J.enabled || !r) return;
-    char *line = new_line();
+    char *line = malloc(ALERT_LINE_MAX);
     if (!line) return;
     pthread_mutex_lock(&J.lock);
-    jbuf_t b = { line, 0, LINE_MAX_BYTES - 2, 0 };
+    jbuf_t b = { line, 0, ALERT_LINE_MAX - 2, 0 };
     jb_header(&b, "alert", J.station, J.session, ++J.sequence);
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
@@ -600,8 +603,18 @@ void json_out_alert(const scan_alert_report_t *r) {
     jb_bool(&b, "test_mode", r->test_mode);
     jb_str(&b, "status", r->status);
     jb_key(&b, "exit_code");
-    if (strcmp(r->status, "sending") == 0) jb_raw(&b, "null"); else jb_raw(&b, "%d", r->exit_code);
+    if (strcmp(r->status, "sending") == 0 || strcmp(r->status, "requested") == 0) jb_raw(&b, "null");
+    else jb_raw(&b, "%d", r->exit_code);
+    if (r->subject) jb_str(&b, "subject", r->subject);
+    if (r->body) jb_str(&b, "body", r->body);
     jb_raw(&b, "}");
-    finish_locked(line, b.over ? -1 : (int)b.n);
+    if (b.over) {
+        free(line);
+        J.dropped++;
+    } else {
+        line[b.n] = '\n';
+        line[b.n + 1] = '\0';
+        enqueue_locked(line);
+    }
     pthread_mutex_unlock(&J.lock);
 }
