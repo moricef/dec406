@@ -91,6 +91,7 @@ int main(int argc, char **argv) {
     const char *json_dest[JSON_MAX_SINKS];
     int n_json = 0;
     const char *station = getenv("DEC406_STATION");
+    const char *mail_config = "data/config_mail.txt";
     int nargs = 0;
     for (int i = 0; i < argc; i++) {
         if (i > 0 && strcmp(argv[i], "--json") == 0 && i + 1 < argc) {
@@ -102,6 +103,8 @@ int main(int argc, char **argv) {
         }
         else if (i > 0 && strcmp(argv[i], "--station") == 0 && i + 1 < argc)
             station = argv[++i];
+        else if (i > 0 && strcmp(argv[i], "--mail-config") == 0 && i + 1 < argc)
+            mail_config = argv[++i];
         else
             argv[nargs++] = argv[i];
     }
@@ -110,7 +113,7 @@ int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr,
                 "Usage: %s <freq_start> <freq_end> [gain] [extra]"
-                " [--json -|file|udp://host:port]... [--station id]\n"
+                " [--json -|file|udp://host:port]... [--station id] [--mail-config file]\n"
                 "  e.g. %s 406.0M 406.1M\n"
                 "       %s 431.9M 432.0M 15\n"
                 "       %s 406.0M 406.1M --json receptions.jsonl --json udp://192.168.1.50:4060\n"
@@ -118,7 +121,8 @@ int main(int argc, char **argv) {
         "Set DEC406_BACKEND=rtl|airspy|pluto|hackrf to force a device.\n"
         "--json - writes JSON Lines on stdout and moves the text output to stderr;\n"
         "--json may be repeated, every event goes to every output.\n"
-        "The station id may also come from DEC406_STATION.\n",
+        "The station id may also come from DEC406_STATION.\n"
+        "--mail-config: alert mail settings (default data/config_mail.txt).\n",
                 argv[0], argv[0], argv[0], argv[0]);
         return 1;
     }
@@ -205,7 +209,7 @@ int main(int argc, char **argv) {
     if (span > samp_rate)
         DWARN("WARNING: band span %.0f Hz > sample rate %u Hz\n", span, samp_rate);
 
-    int alerts_ok = (scan_alert_load_config("data/config_mail.txt") == 0);
+    int alerts_ok = (scan_alert_load_config(mail_config) == 0);
     printf("  alerts  : %s\n", alerts_ok ? "enabled" : "disabled");
     if (alerts_ok) scan_alert_print_config_summary();
     printf("\n");
