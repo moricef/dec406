@@ -7,6 +7,7 @@
  * With a file argument, the formatted events are also written there, one per
  * line, for an external JSON validity check. */
 #include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -56,7 +57,7 @@ static void *burst_writer(void *arg) {
 }
 
 static int udp_rx_fd;
-static volatile int udp_rx_count, udp_rx_stop;
+static atomic_int udp_rx_count, udp_rx_stop;
 
 static void *udp_reader(void *arg) {
     (void)arg;
