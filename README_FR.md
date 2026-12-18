@@ -189,7 +189,10 @@ alors sur la sortie d'erreur) ou en UDP avec `udp://hôte:port`
 (`udp://[adresse IPv6]:port` en IPv6), un datagramme par événement. L'option
 se répète jusqu'à quatre fois et chaque événement part vers toutes les
 destinations. Une destination UDP muette ou un disque plein ne font perdre
-que les événements concernés, sans arrêter les autres sorties. Chaque salve décodée donne un événement
+que les événements concernés, sans arrêter les autres sorties. En UDP,
+`json_drops` ne compte que les envois refusés par le système : un datagramme
+parti peut encore se perdre en route, c'est le champ `sequence` qui permet au
+destinataire de repérer les manques. Chaque salve décodée donne un événement
 `frame` (trame acceptée) ou `rejected` (avec son motif), le scanner émet un
 `status` toutes les 15 s et un `error` si le récepteur s'arrête. Les champs
 sont décrits par `docs/json_events.schema.json`. Un lecteur lent ou arrêté ne

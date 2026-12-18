@@ -187,7 +187,10 @@ append mode, to standard output with `-` (the usual text then goes to
 standard error), or over UDP with `udp://host:port` (`udp://[IPv6 address]:port`
 for IPv6), one datagram per event. The option can be given up to four times
 and every event goes to every destination. A silent UDP destination or a full
-disk only loses the events concerned, without stopping the other outputs. Every decoded burst gives a `frame` event (accepted frame) or
+disk only loses the events concerned, without stopping the other outputs.
+Over UDP, `json_drops` only counts sends refused by the system: a datagram
+that left can still be lost on the way, and the `sequence` field lets the
+receiver spot the gaps. Every decoded burst gives a `frame` event (accepted frame) or
 a `rejected` event (with its reason), the scanner emits a `status` event every
 15 s and an `error` event if the receiver stops. The fields are described in
 `docs/json_events.schema.json`. A slow or stopped reader never blocks

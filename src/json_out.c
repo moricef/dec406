@@ -216,12 +216,19 @@ int json_format_reception(char *buf, size_t size, const dec406_reception_t *rx,
 
 typedef enum { SINK_STREAM, SINK_FILE, SINK_UDP } sink_kind_t;
 
+/* Each output has its own queue and writer thread, so a stalled stdout
+ * reader cannot hold back the file or UDP outputs. */
 typedef struct {
     sink_kind_t kind;
     int fd;
     int broken;        /* stream closed by the reader: no more writes */
     int failing;       /* file or UDP in an error streak (warned once) */
     char name[96];
+    char *q[JSON_QUEUE_CAP];
+    unsigned head, count;
+    pthread_cond_t avail;
+    pthread_t writer;
+    int started;
 } sink_t;
 
 static struct {
@@ -233,13 +240,9 @@ static struct {
     char session[17];
     uint64_t sequence;            /* assigned under lock, in queue order */
     pthread_mutex_t lock;
-    pthread_cond_t avail;
-    char *q[JSON_QUEUE_CAP];
-    unsigned head, count;
     int stop;
     unsigned long dropped;
-    pthread_t writer;
-} J = { .lock = PTHREAD_MUTEX_INITIALIZER, .avail = PTHREAD_COND_INITIALIZER };
+} J = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 static struct timespec stop_at;
 
@@ -299,48 +302,48 @@ static int write_udp(int fd, const char *line, size_t len) {
     }
 }
 
-static void write_all_sinks(const char *line) {
+static void write_to_sink(sink_t *s, const char *line) {
     size_t len = strlen(line);
-    for (int k = 0; k < J.n_sinks; k++) {
-        sink_t *s = &J.sink[k];
-        pthread_mutex_lock(&J.lock);
-        int broken = s->broken;
-        pthread_mutex_unlock(&J.lock);
-        if (broken) continue;
-        int rc = s->kind == SINK_STREAM ? write_stream(s->fd, line, len)
-               : s->kind == SINK_FILE   ? write_file(s->fd, line, len)
-               :                          write_udp(s->fd, line, len);
-        int err = errno;
-        pthread_mutex_lock(&J.lock);
-        if (rc != 0) {
-            J.dropped++;
-            if (s->kind == SINK_STREAM) {
-                s->broken = 1;
-                DWARN("json: %s closed or failed, further events to it are dropped\n", s->name);
-            } else if (!s->failing) {
-                s->failing = 1;
-                DWARN("json: writing to %s failed (%s), events are dropped until it recovers\n",
-                      s->name, strerror(err));
-            }
-        } else if (s->failing) {
-            s->failing = 0;
-            DWARN("json: %s recovered\n", s->name);
+    int rc = s->kind == SINK_STREAM ? write_stream(s->fd, line, len)
+           : s->kind == SINK_FILE   ? write_file(s->fd, line, len)
+           :                          write_udp(s->fd, line, len);
+    int err = errno;
+    pthread_mutex_lock(&J.lock);
+    if (rc != 0) {
+        J.dropped++;
+        if (s->kind == SINK_STREAM) {
+            s->broken = 1;
+            DWARN("json: %s closed or failed, further events to it are dropped\n", s->name);
+        } else if (!s->failing) {
+            s->failing = 1;
+            DWARN("json: writing to %s failed (%s), events are dropped until it recovers\n",
+                  s->name, strerror(err));
         }
-        pthread_mutex_unlock(&J.lock);
+    } else if (s->failing) {
+        s->failing = 0;
+        DWARN("json: %s recovered\n", s->name);
     }
+    pthread_mutex_unlock(&J.lock);
 }
 
 static void *writer_main(void *arg) {
-    (void)arg;
+    sink_t *s = arg;
     pthread_mutex_lock(&J.lock);
     for (;;) {
-        while (!J.count && !J.stop) pthread_cond_wait(&J.avail, &J.lock);
-        if (!J.count && J.stop) break;
-        char *line = J.q[J.head];
-        J.head = (J.head + 1) % JSON_QUEUE_CAP;
-        J.count--;
+        while (!s->count && !J.stop) pthread_cond_wait(&s->avail, &J.lock);
+        if (!s->count && J.stop) break;
+        char *line = s->q[s->head];
+        s->head = (s->head + 1) % JSON_QUEUE_CAP;
+        s->count--;
+        int broken = s->broken;
         pthread_mutex_unlock(&J.lock);
-        write_all_sinks(line);
+        if (broken) {
+            pthread_mutex_lock(&J.lock);
+            J.dropped++;
+            pthread_mutex_unlock(&J.lock);
+        } else {
+            write_to_sink(s, line);
+        }
         free(line);
         pthread_mutex_lock(&J.lock);
     }
@@ -348,23 +351,21 @@ static void *writer_main(void *arg) {
     return NULL;
 }
 
-/* Called with J.lock held. */
-static int all_sinks_broken_locked(void) {
-    for (int k = 0; k < J.n_sinks; k++)
-        if (!J.sink[k].broken) return 0;
-    return 1;
-}
-
-/* Called with J.lock held. */
+/* Called with J.lock held: one copy of the line per output; a full or
+ * closed output loses its copy only. */
 static void enqueue_locked(char *line) {
-    if (all_sinks_broken_locked() || J.count == JSON_QUEUE_CAP) {
-        J.dropped++;
-        free(line);
-        return;
+    for (int k = 0; k < J.n_sinks; k++) {
+        sink_t *s = &J.sink[k];
+        char *copy = (s->broken || s->count == JSON_QUEUE_CAP) ? NULL : strdup(line);
+        if (!copy) {
+            J.dropped++;
+            continue;
+        }
+        s->q[(s->head + s->count) % JSON_QUEUE_CAP] = copy;
+        s->count++;
+        pthread_cond_signal(&s->avail);
     }
-    J.q[(J.head + J.count) % JSON_QUEUE_CAP] = line;
-    J.count++;
-    pthread_cond_signal(&J.avail);
+    free(line);
 }
 
 /* Copy at most size-1 bytes of valid UTF-8: invalid bytes become '?' and a
@@ -408,8 +409,11 @@ static int open_udp(const char *spec) {
         host[c - hp] = '\0';
         port = c + 1;
     }
-    if (!*port) return -1;
-    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM };
+    char *end = NULL;
+    long pn = strtol(port, &end, 10);
+    if (!*port || *end || pn < 1 || pn > 65535) return -1;
+    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM,
+                              .ai_flags = AI_NUMERICSERV };
     struct addrinfo *res = NULL;
     if (getaddrinfo(host, port, &hints, &res) != 0) return -1;
     int fd = -1;
@@ -428,6 +432,7 @@ int json_out_add(const char *dest) {
     if (!dest || !*dest || J.enabled || J.n_sinks == JSON_MAX_SINKS) return -1;
     sink_t *s = &J.sink[J.n_sinks];
     *s = (sink_t){ .fd = -1 };
+    pthread_cond_init(&s->avail, NULL);
     snprintf(s->name, sizeof s->name, "%s", strcmp(dest, "-") == 0 ? "stdout" : dest);
     if (strcmp(dest, "-") == 0) {
         if (J.stdout_taken) return -1;
@@ -454,7 +459,6 @@ int json_out_start(const char *station_id) {
     if (J.enabled || J.n_sinks == 0) return -1;
     pthread_mutex_lock(&J.lock);
     J.stop = 0;
-    J.head = J.count = 0;
     J.dropped = 0;
     J.sequence = 0;
     pthread_mutex_unlock(&J.lock);
@@ -466,7 +470,17 @@ int json_out_start(const char *station_id) {
                               (unsigned long long)ts.tv_nsec ^
                               ((unsigned long long)getpid() << 40);
     snprintf(J.session, sizeof J.session, "%016llx", seed);
-    if (pthread_create(&J.writer, NULL, writer_main, NULL) != 0) return -1;
+    for (int k = 0; k < J.n_sinks; k++) {
+        if (pthread_create(&J.sink[k].writer, NULL, writer_main, &J.sink[k]) != 0) {
+            pthread_mutex_lock(&J.lock);
+            J.stop = 1;
+            for (int m = 0; m < k; m++) pthread_cond_signal(&J.sink[m].avail);
+            pthread_mutex_unlock(&J.lock);
+            for (int m = 0; m < k; m++) pthread_join(J.sink[m].writer, NULL);
+            return -1;
+        }
+        J.sink[k].started = 1;
+    }
     J.enabled = 1;
     return 0;
 }
@@ -490,10 +504,13 @@ void json_out_close(void) {
     pthread_mutex_lock(&J.lock);
     clock_gettime(CLOCK_MONOTONIC, &stop_at);
     J.stop = 1;
-    pthread_cond_signal(&J.avail);
+    for (int k = 0; k < J.n_sinks; k++) pthread_cond_signal(&J.sink[k].avail);
     pthread_mutex_unlock(&J.lock);
-    pthread_join(J.writer, NULL);
-    for (int k = 0; k < J.n_sinks; k++) close(J.sink[k].fd);
+    for (int k = 0; k < J.n_sinks; k++) {
+        if (J.sink[k].started) pthread_join(J.sink[k].writer, NULL);
+        close(J.sink[k].fd);
+        pthread_cond_destroy(&J.sink[k].avail);
+    }
     J.n_sinks = 0;
     J.stdout_taken = 0;
     J.enabled = 0;

@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/time.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -51,6 +52,21 @@ static void reception(dec406_reception_t *rx, double f) {
 static void *burst_writer(void *arg) {
     (void)arg;
     for (int i = 0; i < 500; i++) json_out_error("concurrent");
+    return NULL;
+}
+
+static int udp_rx_fd;
+static volatile int udp_rx_count, udp_rx_stop;
+
+static void *udp_reader(void *arg) {
+    (void)arg;
+    char d[4096];
+    while (!udp_rx_stop || recv(udp_rx_fd, d, sizeof d, MSG_DONTWAIT) > 0) {
+        if (udp_rx_stop) { udp_rx_count++; continue; }
+        struct timeval tv = { 0, 100000 };
+        setsockopt(udp_rx_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        if (recv(udp_rx_fd, d, sizeof d, 0) > 0) udp_rx_count++;
+    }
     return NULL;
 }
 
@@ -295,10 +311,57 @@ int main(int argc, char **argv) {
         unlink(f);
     }
 
+    fprintf(stderr, "A stalled stdout reader does not hold back the file and UDP\n");
+    {
+        int rx4 = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in a4 = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        bind(rx4, (struct sockaddr *)&a4, sizeof a4);
+        socklen_t al = sizeof a4;
+        getsockname(rx4, (struct sockaddr *)&a4, &al);
+        int rcv = 1 << 20;
+        setsockopt(rx4, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof rcv);
+        char u4[64];
+        snprintf(u4, sizeof u4, "udp://127.0.0.1:%u", ntohs(a4.sin_port));
+        const char *f = "test_json_stall.jsonl";
+        unlink(f);
+        int p4[2];
+        if (pipe(p4) == 0) {
+            int keep = dup(STDOUT_FILENO);
+            dup2(p4[1], STDOUT_FILENO);
+            close(p4[1]);
+            int ok = json_out_add("-") == 0 && json_out_add(f) == 0 &&
+                     json_out_add(u4) == 0 && json_out_start("S") == 0;
+            pthread_t rt;
+            udp_rx_fd = rx4;
+            udp_rx_count = udp_rx_stop = 0;
+            pthread_create(&rt, NULL, udp_reader, NULL);
+            for (int i = 0; i < 700; i++) { json_out_error("stall-others"); usleep(300); }
+            json_out_close();
+            udp_rx_stop = 1;
+            pthread_join(rt, NULL);
+            close(p4[0]);
+            dup2(keep, STDOUT_FILENO);
+            close(keep);
+            FILE *in = fopen(f, "r");
+            char d[4096];
+            int nf = 0, nu = 0;
+            while (in && fgets(d, sizeof d, in)) nf++;
+            if (in) fclose(in);
+            nu = udp_rx_count;
+            check("file got all 700 events", ok && nf == 700);
+            check("UDP got all 700 events", nu == 700);
+        }
+        unlink(f);
+        close(rx4);
+    }
+
     fprintf(stderr, "Invalid UDP destinations\n");
     check("missing port refused", json_out_add("udp://localhost") != 0);
     check("empty host refused", json_out_add("udp://:4060") != 0);
     check("unknown host refused", json_out_add("udp://no-such-host.invalid:4060") != 0);
+    check("port above 65535 refused", json_out_add("udp://127.0.0.1:69596") != 0);
+    check("port 0 refused", json_out_add("udp://127.0.0.1:0") != 0);
+    check("named port refused", json_out_add("udp://127.0.0.1:http") != 0);
 
     fprintf(stderr, "Shutdown with a slow but active reader\n");
     {
