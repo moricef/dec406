@@ -1,0 +1,7 @@
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  background: #ffffff;
+}
+@media (prefers-color-scheme: dark) { body { background: #14181c; } }

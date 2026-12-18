@@ -2,14 +2,14 @@
   // One beacon: everything its latest frame says, and its reception history.
   // hex: the Hex ID; label: alert status in plain words; refresh: changes
   // when a new frame of this beacon arrives; onclose: back to the list.
-  let { hex, label, refresh, onclose } = $props()
+  let { apiBase = 'api/v1', hex, label, refresh, onclose } = $props()
 
   let detail = $state(null)
   let error = $state('')
 
   $effect(() => {
     refresh
-    fetch(`api/v1/beacons/${encodeURIComponent(hex)}`)
+    fetch(`${apiBase}/beacons/${encodeURIComponent(hex)}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
       .then((d) => {
         detail = d
