@@ -18,6 +18,30 @@ Couvre :
 
 ---
 
+## 1b. Résultats structurés, décisions d'alerte, sortie JSON
+
+```bash
+gcc -O2 -Iinclude -o tests/test_result tests/test_result.c \
+    src/dec406.c src/dec406_v1g.c src/dec406_v2g.c src/display_utils.c -lm
+gcc -O2 -Iinclude -o tests/test_alert tests/test_alert.c \
+    src/dec406.c src/dec406_v1g.c src/dec406_v2g.c src/display_utils.c src/scan_alert.c -lm
+gcc -O2 -Iinclude -o tests/test_json tests/test_json.c src/json_out.c \
+    src/dec406.c src/dec406_v1g.c src/dec406_v2g.c src/display_utils.c -lm -lpthread
+./tests/test_result && ./tests/test_alert && ./tests/test_json
+```
+
+- **test_result** (107) : contenu de `dec406_result_t` sur des trames FGB et
+  SGB connues (identité, protocole, auto-test et test, positions de base et
+  composée, motifs de rejet, BCH à trois états, corrections).
+- **test_alert** (41) : `scan_alert_decide` sur les vecteurs de test FGB et SGB,
+  exclusion avant le compteur de répétitions, filtre de canal et de zone.
+- **test_json** (50) : format des événements, échappement, UTF-8 de
+  l'identifiant de station, ordre des séquences avec plusieurs fils, file non
+  bloquante (lecteur absent, lent ou arrêté), sorties fichier et UDP
+  IPv4/IPv6 simultanées, disque plein, ports invalides.
+
+---
+
 ## 2. Validation inter-codebase
 
 Génération du signal par le modulateur de référence (jbirby), démodulation par `dec406_iq`.

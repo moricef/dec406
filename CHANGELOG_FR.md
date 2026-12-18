@@ -1,5 +1,19 @@
 # Changelog - dec406_v10.2
 
+## En cours (après 10.3) - sortie structurée, alertes, JSON
+
+- Résultats structurés (`include/dec406_result.h`) remplis par les décodeurs
+  et le scanner, sans changement de l'affichage.
+- FGB : position PDF-1 et position composée distinctes, position invalide
+  jamais présentée comme disponible, code utilisateur lu sur 3 bits, ELT-DT de
+  type 01 et 10 identifiées, auto-test reconnu à un bit près.
+- Alertes décidées sur la structure dans les trois scanners : protocoles et
+  codages de test exclus, exclusion et canal ou zone vérifiés avant le compteur
+  de répétitions.
+- `dec406_scan --json` : événements JSON Lines (`frame`, `rejected`, `status`,
+  `error`) vers la sortie standard, un fichier ou l'UDP, jusqu'à quatre sorties,
+  sans jamais bloquer le décodage. Schéma : `docs/json_events.schema.json`.
+
 ## Version 10.3 - 2026-12-18 - Fiabilité FGB et SGB, scanner découplé
 
 ### FGB

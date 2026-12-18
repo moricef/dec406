@@ -320,16 +320,23 @@ Sans ce fichier, le scanner fonctionne normalement ; la bannière affiche
 `alerts : disabled` et aucun courriel n'est envoyé.
 
 Le canal A (406.022 — orbitographie/calibration) est exclu par conception.
-Filtres de silence supplémentaires appliqués au-dessus de la liste blanche des
-canaux :
-- Les balises FGB identifiées comme Orbitography ou avec `ID-NOT-AVAIL`
-  (sortie usine / tests banc) ne déclenchent jamais d'alerte.
-- Les émissions de test SGB (T.018 §3 bit 43 = 1) ne déclenchent jamais
-  d'alerte.
-- Une seconde observation du même Hex ID dans les 3 min est exigée avant envoi
-  du courriel (filtre les rafales uniques de test banc ; une vraie balise de
-  détresse répète environ toutes les 50 s et est confirmée à la seconde
-  rafale).
+La décision d'alerte se prend sur le résultat décodé, dans cet ordre, et le
+motif d'exclusion apparaît dans le journal (`scan_alert: <Hex ID> not alerted
+(<motif>)`) :
+- trame non acceptée par le décodeur ;
+- auto-test : motif de synchronisation FGB d'auto-test, à un bit près, ou code
+  d'étalement SGB d'auto-test ;
+- protocole ou codage de test : code utilisateur 111, protocoles de
+  localisation 14 et 15, RLS de test (bits 41-42 = 11), ELT-DT dont les 24 bits
+  d'identification sont tous à 0 ou tous à 1, bit de test T.018 des SGB ;
+- FGB d'orbitographie, ou ELT-DT sans identification (type 11) ;
+- canal hors liste, ou position hors zone en mode 1544 MHz ;
+- enfin, une seconde observation du même Hex ID dans les 3 min (une vraie
+  balise de détresse répète environ toutes les 50 s).
+
+Une trame exclue n'est jamais comptée comme observation : un auto-test suivi
+d'une seule émission normale, ou une salve hors canal suivie d'une salve sur le
+canal, ne suffisent pas à déclencher une alerte.
 
 ---
 
@@ -383,7 +390,9 @@ src/         Sources C (dsss_demod, despread, freq_acq, fgb_iq_demod,
               dec406_v1g, dec406_v2g, main_iq, main_scan, scan_alert, ...)
 include/     En-têtes
 build/       Binaires compilés
-tests/       Tests unitaires du codec SGB, tests de rejet BCH
+tests/       Tests unitaires : codec SGB, rejet BCH, résultats structurés
+              (test_result), décisions d'alerte (test_alert), sortie JSON
+              (test_json)
 utils/       Outils de diagnostic hors ligne
 scripts/     Scripts d'analyse / débogage
 docs/        Spécifications, notes de déploiement, notes d'état SGB
@@ -398,6 +407,7 @@ data/        Données d'exécution (config_mail.txt, etc.)
 - `CLAUDE.md` — Conventions du projet, méthodologie de débogage
 - `docs/ARCHITECTURE_dec406.md` — Architecture détaillée (français)
 - `docs/TESTS_VALIDATION.md` — Procédures de validation
+- `docs/json_events.schema.json` — Schéma des événements JSON (`--json`)
 - `scripts/scan406.pl` — Ancien scanner Perl (remplacé par dec406_scan)
 
 ---

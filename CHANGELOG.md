@@ -1,5 +1,20 @@
 # Changelog - dec406_v10.2
 
+## Unreleased (after 10.3) - structured results, alerts, JSON
+
+- Structured results (`include/dec406_result.h`) filled by the decoders and
+  the scanner, with unchanged printed output.
+- FGB: PDF-1 base and composite positions kept apart, an invalid position is
+  never reported as available, the user protocol code is read on 3 bits,
+  ELT-DT identification types 01 and 10 are decoded, self-test sync is
+  recognised within one bit.
+- Alerts are decided on the structured result in all three scanners: test
+  protocols and test codings are excluded, and exclusion and channel or zone
+  are checked before the repetition gate.
+- `dec406_scan --json`: JSON Lines events (`frame`, `rejected`, `status`,
+  `error`) to stdout, a file or UDP, up to four outputs, never blocking
+  decoding. Schema: `docs/json_events.schema.json`.
+
 ## Version 10.3 - 2026-12-18 - FGB and SGB reliability, decoupled scanner
 
 ### FGB

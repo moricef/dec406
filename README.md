@@ -311,13 +311,22 @@ Without that file the scanner runs normally; the banner prints
 `alerts : disabled` and no email is sent.
 
 Channel A (406.022 — orbitography/calibration) is excluded by design.
-Additional silencing filters layered on the channel whitelist:
-- FGB beacons identified as Orbitography or with `ID-NOT-AVAIL`
-  (factory-fresh / bench tests) never trigger.
-- SGB test transmissions (T.018 §3 bit 43 = 1) never trigger.
-- A second sighting of the same Hex ID within 3 min is required
-  before mailing (filters one-shot bench-test bursts; a real distress
-  beacon repeats every ~50 s and is confirmed at the second burst).
+The alert decision is taken on the decoded result, in this order, and the
+exclusion reason is logged (`scan_alert: <Hex ID> not alerted (<reason>)`):
+- frame not accepted by the decoder;
+- self-test: FGB self-test frame sync, within one bit, or SGB self-test
+  spreading code;
+- test protocol or test coding: user code 111, location protocols 14 and 15,
+  RLS test (bits 41-42 = 11), ELT-DT whose 24-bit identification is all zero
+  or all one, SGB T.018 test bit;
+- FGB orbitography, or ELT-DT without identification (type 11);
+- channel not listed, or position outside the zone in 1544 MHz mode;
+- finally, a second sighting of the same Hex ID within 3 min (a real
+  distress beacon repeats about every 50 s).
+
+An excluded frame never counts as a sighting: a self-test followed by a single
+normal burst, or an off-channel burst followed by an on-channel one, is not
+enough to raise an alert.
 
 ---
 
@@ -368,7 +377,9 @@ src/         C sources (dsss_demod, despread, freq_acq, fgb_iq_demod,
               dec406_v1g, dec406_v2g, main_iq, main_scan, scan_alert, ...)
 include/     Headers
 build/       Compiled binaries
-tests/       SGB codec unit tests, BCH reject tests
+tests/       Unit tests: SGB codec, BCH reject, structured results
+              (test_result), alert decisions (test_alert), JSON output
+              (test_json)
 utils/       Offline diagnostic tools
 scripts/     Analysis / debug scripts
 docs/        Specifications, deployment notes, SGB status notes
@@ -383,6 +394,7 @@ data/        Runtime data (config_mail.txt, etc.)
 - `CLAUDE.md` — Project conventions, debug methodology
 - `docs/ARCHITECTURE_dec406.md` — Detailed architecture (French)
 - `docs/TESTS_VALIDATION.md` — Validation procedures
+- `docs/json_events.schema.json` — JSON event schema (`--json`)
 - `scripts/scan406.pl` — Legacy Perl scanner (superseded by dec406_scan)
 
 ---
