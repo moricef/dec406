@@ -250,8 +250,8 @@ int main(int argc, char **argv) {
     scanner_free(&scanner);
     printf("\nstopped — %lu ring overrun(s)\n", scanner.overruns);
     if (json_dest) {
-        unsigned long lost = json_out_dropped();
         json_out_close();
+        unsigned long lost = json_out_dropped();
         printf("json    : %lu event(s) dropped\n", lost);
     }
 

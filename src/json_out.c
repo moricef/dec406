@@ -5,11 +5,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@
 
 #define DEC406_VERSION "10.3"
 #define LINE_MAX_BYTES 4096
+#define CLOSE_GRACE_MS 2000   /* time left to a stalled reader at shutdown */
 
 /* ---------- formatting ---------- */
 
@@ -216,7 +218,7 @@ static struct {
     int broken;
     char station[64];
     char session[17];
-    atomic_ullong sequence;
+    uint64_t sequence;            /* assigned under lock, in queue order */
     pthread_mutex_t lock;
     pthread_cond_t avail;
     char *q[JSON_QUEUE_CAP];
@@ -225,6 +227,16 @@ static struct {
     unsigned long dropped;
     pthread_t writer;
 } J = { .lock = PTHREAD_MUTEX_INITIALIZER, .avail = PTHREAD_COND_INITIALIZER, .fd = -1 };
+
+static struct timespec stop_at;
+
+static int stop_deadline_passed(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long ms = (now.tv_sec - stop_at.tv_sec) * 1000L +
+              (now.tv_nsec - stop_at.tv_nsec) / 1000000L;
+    return ms >= CLOSE_GRACE_MS;
+}
 
 static void *writer_main(void *arg) {
     (void)arg;
@@ -238,9 +250,27 @@ static void *writer_main(void *arg) {
         int broken = J.broken;
         pthread_mutex_unlock(&J.lock);
 
+        /* Wait for room, then write at most PIPE_BUF bytes, which a pipe
+         * accepts without blocking: a reader that keeps the pipe open
+         * without reading can then delay shutdown by CLOSE_GRACE_MS only. */
         size_t len = strlen(line), off = 0;
         while (!broken && off < len) {
-            ssize_t w = write(J.fd, line + off, len - off);
+            struct pollfd pfd = { .fd = J.fd, .events = POLLOUT };
+            int pr = poll(&pfd, 1, 200);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr == 0) {
+                pthread_mutex_lock(&J.lock);
+                int give_up = J.stop && stop_deadline_passed();
+                pthread_mutex_unlock(&J.lock);
+                if (give_up) broken = 1;
+                continue;
+            }
+            if (pr < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                broken = 1;
+                break;
+            }
+            size_t chunk = len - off < PIPE_BUF ? len - off : PIPE_BUF;
+            ssize_t w = write(J.fd, line + off, chunk);
             if (w < 0 && errno == EINTR) continue;
             if (w <= 0) broken = 1; else off += (size_t)w;
         }
@@ -257,22 +287,45 @@ static void *writer_main(void *arg) {
     return NULL;
 }
 
-static void enqueue(char *line) {
-    pthread_mutex_lock(&J.lock);
+/* Called with J.lock held. */
+static void enqueue_locked(char *line) {
     if (J.broken || J.count == JSON_QUEUE_CAP) {
         J.dropped++;
-        pthread_mutex_unlock(&J.lock);
         free(line);
         return;
     }
     J.q[(J.head + J.count) % JSON_QUEUE_CAP] = line;
     J.count++;
     pthread_cond_signal(&J.avail);
-    pthread_mutex_unlock(&J.lock);
+}
+
+/* Copy at most size-1 bytes of valid UTF-8: invalid bytes become '?' and a
+ * sequence that would be cut by the size limit is left out. */
+static void copy_utf8(char *dst, size_t size, const char *src) {
+    size_t o = 0;
+    const unsigned char *s = (const unsigned char *)src;
+    while (*s && o + 1 < size) {
+        int len = *s < 0x80 ? 1 : (*s & 0xE0) == 0xC0 ? 2 :
+                  (*s & 0xF0) == 0xE0 ? 3 : (*s & 0xF8) == 0xF0 ? 4 : 0;
+        int ok = len > 0;
+        for (int i = 1; ok && i < len; i++) ok = (s[i] & 0xC0) == 0x80;
+        if (!ok) { dst[o++] = '?'; s++; continue; }
+        if (o + (size_t)len >= size) break;
+        memcpy(dst + o, s, (size_t)len);
+        o += (size_t)len;
+        s += len;
+    }
+    dst[o] = '\0';
 }
 
 int json_out_open(const char *dest, const char *station_id) {
-    if (!dest || !*dest) return -1;
+    if (!dest || !*dest || J.enabled) return -1;
+    pthread_mutex_lock(&J.lock);
+    J.stop = J.broken = 0;
+    J.head = J.count = 0;
+    J.dropped = 0;
+    J.sequence = 0;
+    pthread_mutex_unlock(&J.lock);
     if (strcmp(dest, "-") == 0) {
         J.fd = dup(STDOUT_FILENO);
         if (J.fd < 0) return -1;
@@ -283,7 +336,7 @@ int json_out_open(const char *dest, const char *station_id) {
         if (J.fd < 0) return -1;
     }
     signal(SIGPIPE, SIG_IGN);
-    snprintf(J.station, sizeof J.station, "%s", station_id ? station_id : "");
+    copy_utf8(J.station, sizeof J.station, station_id ? station_id : "");
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     unsigned long long seed = ((unsigned long long)ts.tv_sec << 20) ^
@@ -311,6 +364,7 @@ unsigned long json_out_dropped(void) {
 void json_out_close(void) {
     if (!J.enabled) return;
     pthread_mutex_lock(&J.lock);
+    clock_gettime(CLOCK_MONOTONIC, &stop_at);
     J.stop = 1;
     pthread_cond_signal(&J.avail);
     pthread_mutex_unlock(&J.lock);
@@ -322,34 +376,38 @@ void json_out_close(void) {
 
 static char *new_line(void) { return malloc(LINE_MAX_BYTES); }
 
-static void finish(char *line, int n) {
+/* Called with J.lock held: the sequence number was taken under the same
+ * lock, so events reach the output in sequence order. */
+static void finish_locked(char *line, int n) {
     if (n < 0 || n + 2 > LINE_MAX_BYTES) {
         free(line);
-        pthread_mutex_lock(&J.lock);
         J.dropped++;
-        pthread_mutex_unlock(&J.lock);
         return;
     }
     line[n] = '\n';
     line[n + 1] = '\0';
-    enqueue(line);
+    enqueue_locked(line);
 }
 
 void json_out_reception(const dec406_reception_t *rx, const char *exclusion) {
     if (!J.enabled || !rx) return;
     char *line = new_line();
     if (!line) return;
+    pthread_mutex_lock(&J.lock);
     int n = json_format_reception(line, LINE_MAX_BYTES - 2, rx, exclusion, J.station,
-                                  J.session, atomic_fetch_add(&J.sequence, 1) + 1);
-    finish(line, n);
+                                  J.session, ++J.sequence);
+    finish_locked(line, n);
+    pthread_mutex_unlock(&J.lock);
 }
 
 void json_out_status(const json_status_t *st) {
     if (!J.enabled || !st) return;
     char *line = new_line();
     if (!line) return;
+    unsigned long dropped = json_out_dropped();
+    pthread_mutex_lock(&J.lock);
     jbuf_t b = { line, 0, LINE_MAX_BYTES - 2, 0 };
-    jb_header(&b, "status", J.station, J.session, atomic_fetch_add(&J.sequence, 1) + 1);
+    jb_header(&b, "status", J.station, J.session, ++J.sequence);
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     jb_time(&b, "time", &now);
@@ -360,22 +418,25 @@ void json_out_status(const json_status_t *st) {
     jb_int(&b, "ring_overruns", (long)st->overruns);
     jb_int(&b, "fgb_drops", (long)st->fgb_drops);
     jb_int(&b, "sgb_drops", (long)st->sgb_drops);
-    jb_int(&b, "json_drops", (long)json_out_dropped());
+    jb_int(&b, "json_drops", (long)dropped);
     jb_num(&b, "noise_floor", st->noise_floor, 3);
     jb_raw(&b, "}");
-    finish(line, b.over ? -1 : (int)b.n);
+    finish_locked(line, b.over ? -1 : (int)b.n);
+    pthread_mutex_unlock(&J.lock);
 }
 
 void json_out_error(const char *what) {
     if (!J.enabled) return;
     char *line = new_line();
     if (!line) return;
+    pthread_mutex_lock(&J.lock);
     jbuf_t b = { line, 0, LINE_MAX_BYTES - 2, 0 };
-    jb_header(&b, "error", J.station, J.session, atomic_fetch_add(&J.sequence, 1) + 1);
+    jb_header(&b, "error", J.station, J.session, ++J.sequence);
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     jb_time(&b, "time", &now);
     jb_str(&b, "message", what);
     jb_raw(&b, "}");
-    finish(line, b.over ? -1 : (int)b.n);
+    finish_locked(line, b.over ? -1 : (int)b.n);
+    pthread_mutex_unlock(&J.lock);
 }

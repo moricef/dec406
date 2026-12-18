@@ -6,6 +6,7 @@
  * Run from the repository root: ./tests/test_json [file]
  * With a file argument, the formatted events are also written there, one per
  * line, for an external JSON validity check. */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,18 @@ static void reception(dec406_reception_t *rx, double f) {
     rx->snr_db = 12.5;
     rx->received_at = (struct timespec){ 1797590000, 123000000 };
     rx->decoded_at = (struct timespec){ 1797590001, 456000000 };
+}
+
+static void *burst_writer(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 500; i++) json_out_error("concurrent");
+    return NULL;
+}
+
+static double ms_since(const struct timespec *t0) {
+    struct timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    return (t1.tv_sec - t0->tv_sec) * 1e3 + (t1.tv_nsec - t0->tv_nsec) / 1e6;
 }
 
 int main(int argc, char **argv) {
@@ -119,6 +132,72 @@ int main(int argc, char **argv) {
             check("close returns with a closed reader", 1);
         } else {
             check("json_out_open", 0);
+        }
+    }
+    dup2(saved, STDOUT_FILENO);
+    if (!freopen("/dev/null", "w", stdout)) return 2;
+
+    fprintf(stderr, "Sequence numbers follow the output order with 4 writers\n");
+    {
+        const char *f = "test_json_seq.jsonl";
+        unlink(f);
+        /* a 4-byte character cut by the 64-byte station limit */
+        char station[80];
+        memset(station, 'A', 62);
+        memcpy(station + 62, "\xF0\x9F\x93\xA1", 5);
+        if (json_out_open(f, station) == 0) {
+            pthread_t th[4];
+            for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, burst_writer, NULL);
+            for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
+            json_out_close();
+            FILE *in = fopen(f, "r");
+            char l[4096];
+            unsigned long prev = 0, n = 0, inversions = 0, gaps = 0;
+            int station_ok = 1;
+            while (in && fgets(l, sizeof l, in)) {
+                char *s = strstr(l, "\"sequence\":");
+                unsigned long q = s ? strtoul(s + 11, NULL, 10) : 0;
+                if (q <= prev) inversions++;
+                else gaps += q - prev - 1;
+                prev = q;
+                n++;
+                char *st = strstr(l, "\"station_id\":\"");
+                if (!st || strstr(st, "\xF0") || !strstr(st, "AAAA\"")) station_ok = 0;
+            }
+            if (in) fclose(in);
+            unsigned long dropped = json_out_dropped();
+            check("all events written or counted", n + dropped == 2000);
+            check("no sequence inversion in file order", inversions == 0 && n > 0);
+            check("gaps plus missing tail equal the dropped count",
+                  gaps + (2000 - prev) == dropped);
+            check("long station cut on a character boundary", station_ok);
+            unlink(f);
+        } else {
+            check("json_out_open file", 0);
+        }
+    }
+
+    fprintf(stderr, "Shutdown with a reader that keeps the pipe open without reading\n");
+    {
+        int p2[2];
+        if (pipe(p2) == 0) {
+            int keep = dup(STDOUT_FILENO);
+            dup2(p2[1], STDOUT_FILENO);
+            close(p2[1]);
+            if (json_out_open("-", "T") == 0) {
+                for (int i = 0; i < 5000; i++) json_out_error("stall");
+                struct timespec t0;
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                json_out_close();
+                double ms = ms_since(&t0);
+                check("close returns within 3 s", ms < 3000.0);
+                check("unwritten events counted as dropped", json_out_dropped() > 0);
+            } else {
+                check("json_out_open pipe", 0);
+            }
+            close(p2[0]);
+            dup2(keep, STDOUT_FILENO);
+            close(keep);
         }
     }
     dup2(saved, STDOUT_FILENO);
