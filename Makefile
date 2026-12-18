@@ -3,24 +3,48 @@
 # MIT - voir le fichier LICENSE a la racine du depot.
 
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 -march=native -g -Iinclude
+# Local builds are tuned for this CPU; published binaries use ARCH_FLAGS=
+# (see the dist target) so that they run on any CPU of the architecture.
+ARCH_FLAGS ?= -march=native
+CFLAGS = -Wall -Wextra -O2 $(ARCH_FLAGS) -g -Iinclude
 LDFLAGS = -lm
 LDFLAGS_DSSS = -lm -fopenmp -lgomp -lfftw3f
 
-HACKRF_HEADER := $(firstword $(wildcard /usr/include/libhackrf/hackrf.h /usr/local/include/libhackrf/hackrf.h))
-ifeq ($(HACKRF_HEADER),)
-HAVE_HACKRF := 0
-else
-HAVE_HACKRF := 1
-endif
+# Receivers built into dec406_scan and dec406_ring: each one whose header is
+# installed. Force one off with e.g. make HAVE_AIRSPY=0.
+find_header = $(firstword $(wildcard /usr/include/$(1) /usr/local/include/$(1)))
+HAVE_RTLSDR ?= $(if $(call find_header,rtl-sdr.h),1,0)
+HAVE_AIRSPY ?= $(if $(call find_header,libairspy/airspy.h),1,0)
+HAVE_PLUTO  ?= $(if $(call find_header,iio.h),1,0)
+HAVE_HACKRF ?= $(if $(call find_header,libhackrf/hackrf.h),1,0)
 
-HACKRF_SRCS =
-HACKRF_DEFS =
-HACKRF_LIBS =
+BACKEND_SRCS =
+BACKEND_DEFS =
+BACKEND_LIBS =
+BACKEND_NAMES =
+ifeq ($(HAVE_RTLSDR),1)
+BACKEND_SRCS += $(SRC_DIR)/backend_rtlsdr.c
+BACKEND_DEFS += -DHAVE_RTLSDR
+BACKEND_LIBS += -lrtlsdr
+BACKEND_NAMES += RTL-SDR
+endif
+ifeq ($(HAVE_AIRSPY),1)
+BACKEND_SRCS += $(SRC_DIR)/backend_airspy.c
+BACKEND_DEFS += -DHAVE_AIRSPY
+BACKEND_LIBS += -lairspy
+BACKEND_NAMES += Airspy
+endif
+ifeq ($(HAVE_PLUTO),1)
+BACKEND_SRCS += $(SRC_DIR)/backend_pluto.c
+BACKEND_DEFS += -DHAVE_PLUTO
+BACKEND_LIBS += -liio
+BACKEND_NAMES += PlutoSDR
+endif
 ifeq ($(HAVE_HACKRF),1)
-HACKRF_SRCS = $(SRC_DIR)/backend_hackrf.c
-HACKRF_DEFS = -DHAVE_HACKRF
-HACKRF_LIBS = -lhackrf
+BACKEND_SRCS += $(SRC_DIR)/backend_hackrf.c
+BACKEND_DEFS += -DHAVE_HACKRF
+BACKEND_LIBS += -lhackrf
+BACKEND_NAMES += HackRF
 endif
 
 # Directories
@@ -43,7 +67,33 @@ ifneq ($(wildcard $(UTILS_DIR)/generate_2g_hex.c),)
 TARGETS += $(BUILD_DIR)/generate_2g_hex
 endif
 
-.PHONY: all clean check_deps help demo-real-sgb
+.PHONY: all clean check_deps help demo-real-sgb dist
+
+# Portable binaries and their archive: build-dist/dec406-<version>-linux-<arch>.tar.gz
+DIST_DIR = build-dist
+DIST_BINS = dec406_scan dec406_iq dec406_fgb_iq dec406_hex
+DIST_VERSION = $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
+DIST_ARCH = $(shell uname -m)
+DIST_NAME = dec406-$(DIST_VERSION)-linux-$(DIST_ARCH)
+
+dist:
+	rm -rf $(DIST_DIR)
+	$(MAKE) --no-print-directory BUILD_DIR=$(DIST_DIR) ARCH_FLAGS= $(addprefix $(DIST_DIR)/,$(DIST_BINS))
+	@if [ "$(DIST_ARCH)" = x86_64 ] && objdump -d $(DIST_DIR)/dec406_scan | grep -q '%ymm'; then \
+	    echo "ERROR: AVX instructions in a portable build"; exit 1; fi
+	mkdir -p $(DIST_DIR)/$(DIST_NAME)
+	cp $(addprefix $(DIST_DIR)/,$(DIST_BINS)) $(DIST_DIR)/$(DIST_NAME)/
+	strip $(addprefix $(DIST_DIR)/$(DIST_NAME)/,$(DIST_BINS))
+	cp LICENSE docs/json_events.schema.json $(DIST_DIR)/$(DIST_NAME)/
+	{ cat packaging/README-binaries.txt; echo; \
+	  echo "version   : $(DIST_VERSION)"; \
+	  echo "receivers : $(strip $(BACKEND_NAMES))"; \
+	  echo "built on  : $$(. /etc/os-release && echo $$PRETTY_NAME), $$(ldd --version | head -1)"; \
+	} > $(DIST_DIR)/$(DIST_NAME)/README.txt
+	tar czf $(DIST_DIR)/$(DIST_NAME).tar.gz -C $(DIST_DIR) $(DIST_NAME)
+	cd $(DIST_DIR) && sha256sum $(DIST_NAME).tar.gz > $(DIST_NAME).tar.gz.sha256
+	@echo "Built: $(DIST_DIR)/$(DIST_NAME).tar.gz"
+
 
 all: check_deps $(TARGETS)
 
@@ -133,10 +183,11 @@ SCANNER_SRCS = \
 	$(DSSS_SRCS)
 
 # dec406_scan - Unified scanner with auto hardware detection (Airspy → RTL-SDR → PlutoSDR)
-$(BUILD_DIR)/dec406_scan: $(SRC_DIR)/main_scan_unified.c $(SRC_DIR)/backend_rtlsdr.c $(SRC_DIR)/backend_airspy.c $(SRC_DIR)/backend_pluto.c $(HACKRF_SRCS) $(SCANNER_SRCS)
+$(BUILD_DIR)/dec406_scan: $(SRC_DIR)/main_scan_unified.c $(BACKEND_SRCS) $(SCANNER_SRCS)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -DHAVE_RTLSDR -DHAVE_AIRSPY -DHAVE_PLUTO $(HACKRF_DEFS) -o $@ $(SRC_DIR)/main_scan_unified.c $(SRC_DIR)/backend_rtlsdr.c $(SRC_DIR)/backend_airspy.c $(SRC_DIR)/backend_pluto.c $(HACKRF_SRCS) $(SCANNER_SRCS) $(LDFLAGS) -lpthread -lrtlsdr -lairspy -liio $(HACKRF_LIBS)
-	@echo "Built: $@ (Airspy + RTL-SDR + PlutoSDR$(if $(filter 1,$(HAVE_HACKRF)), + HackRF))"
+	$(if $(strip $(BACKEND_SRCS)),,$(error no SDR library found: install librtlsdr-dev, libairspy-dev, libiio-dev or libhackrf-dev))
+	$(CC) $(CFLAGS) $(BACKEND_DEFS) -o $@ $(SRC_DIR)/main_scan_unified.c $(BACKEND_SRCS) $(SCANNER_SRCS) $(LDFLAGS) -lpthread $(BACKEND_LIBS)
+	@echo "Built: $@ ($(strip $(BACKEND_NAMES)))"
 
 # dec406_scan_rtlsdr - RTL-SDR only (legacy standalone)
 $(BUILD_DIR)/dec406_scan_rtlsdr: $(SRC_DIR)/main_scan.c $(SRC_DIR)/dec406.c $(SRC_DIR)/dec406_v1g.c $(SRC_DIR)/dec406_v2g.c $(SRC_DIR)/display_utils.c $(SRC_DIR)/audio_capture.c $(SRC_DIR)/fgb_iq_demod.c $(SRC_DIR)/scan_alert.c $(DSSS_SRCS)
@@ -171,7 +222,7 @@ $(BUILD_DIR)/reset_usb: $(UTILS_DIR)/reset_usb.c
 # ============================================================================
 
 clean:
-	rm -rf $(BUILD_DIR)/*
+	rm -rf $(BUILD_DIR)/* $(DIST_DIR)
 	@echo "Cleaned build artifacts"
 
 # Install dependencies (Debian/Ubuntu)
@@ -191,6 +242,7 @@ help:
 	@echo "  clean            - Remove build artifacts"
 	@echo "  check_deps       - Check if dependencies are installed"
 	@echo "  install-deps     - Install required dependencies (requires sudo)"
+	@echo "  dist             - Portable binaries and archive in build-dist/"
 	@echo "  help             - Show this help message"
 	@echo "  demo-real-sgb    - Download and decode a published real SGB IQ recording"
 	@echo ""
@@ -212,7 +264,7 @@ help:
 	@echo ""
 
 # dec406_ring - Triggered downlink recorder (SDR-agnostic, no decoding)
-$(BUILD_DIR)/dec406_ring: $(SRC_DIR)/main_ring.c $(SRC_DIR)/backend_rtlsdr.c $(SRC_DIR)/backend_airspy.c $(SRC_DIR)/backend_pluto.c $(HACKRF_SRCS) $(SCANNER_SRCS)
+$(BUILD_DIR)/dec406_ring: $(SRC_DIR)/main_ring.c $(BACKEND_SRCS) $(SCANNER_SRCS)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) -DHAVE_RTLSDR -DHAVE_AIRSPY -DHAVE_PLUTO $(HACKRF_DEFS) -o $@ $(SRC_DIR)/main_ring.c $(SRC_DIR)/backend_rtlsdr.c $(SRC_DIR)/backend_airspy.c $(SRC_DIR)/backend_pluto.c $(HACKRF_SRCS) $(SCANNER_SRCS) $(LDFLAGS) -lpthread -lrtlsdr -lairspy -liio $(HACKRF_LIBS)
+	$(CC) $(CFLAGS) $(BACKEND_DEFS) -o $@ $(SRC_DIR)/main_ring.c $(BACKEND_SRCS) $(SCANNER_SRCS) $(LDFLAGS) -lpthread $(BACKEND_LIBS)
 	@echo "Built: $@ (SDR-agnostic recorder)"

@@ -107,9 +107,17 @@ run-specific field checks, not fixed global rates.
 
 ```bash
 make build/dec406_iq        # SGB decoder from IQ file
-make build/dec406_scan      # Real-time scanner (needs librtlsdr-dev)
+make build/dec406_scan      # Real-time scanner
 make                        # all targets
+make dist                   # portable binaries and archive in build-dist/
 ```
+
+The scanner includes every receiver whose library is installed
+(`librtlsdr-dev`, `libairspy-dev`, `libiio-dev`, `libhackrf-dev`); at least one
+is needed, and the `Built:` line lists them. To leave one out:
+`make HAVE_AIRSPY=0`. Local builds are tuned for the build machine's CPU
+(`-march=native`); `make dist` builds without CPU-specific instructions, so
+that the binaries run on any machine of the same architecture.
 
 Binaries produced in `build/`:
 

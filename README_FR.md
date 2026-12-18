@@ -108,9 +108,18 @@ passe, pas comme des taux globaux fixes.
 
 ```bash
 make build/dec406_iq        # Décodeur SGB depuis fichier IQ
-make build/dec406_scan      # Scanner en temps réel (nécessite librtlsdr-dev)
+make build/dec406_scan      # Scanner en temps réel
 make                        # toutes les cibles
+make dist                   # binaires portables et archive dans build-dist/
 ```
+
+Le scanner intègre chaque récepteur dont la bibliothèque est installée
+(`librtlsdr-dev`, `libairspy-dev`, `libiio-dev`, `libhackrf-dev`) ; il en faut
+au moins une, et la ligne `Built:` les énumère. Pour en écarter un :
+`make HAVE_AIRSPY=0`. Les compilations locales sont optimisées pour le
+processeur de la machine (`-march=native`) ; `make dist` compile sans
+instructions propres au processeur, pour que les binaires tournent sur
+n'importe quelle machine de la même architecture.
 
 Binaires produits dans `build/` :
 
