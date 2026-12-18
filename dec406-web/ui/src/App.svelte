@@ -1,12 +1,17 @@
 <script>
   import { onMount } from 'svelte'
   import BeaconMap from './BeaconMap.svelte'
+  import BeaconDetail from './BeaconDetail.svelte'
 
   const MAX_EVENTS = 300
   let events = $state([])
   let beacons = $state([])
   let stations = $state([])
   const tabs = { '#balises': 'beacons', '#carte': 'map' }
+  const hashHex = () =>
+    location.hash.startsWith('#balise/') ? decodeURIComponent(location.hash.slice(8)) : null
+  let detailHex = $state(hashHex())
+  let detailRefresh = $state(0)
   let tab = $state(tabs[location.hash] ?? 'receptions')
   let live = $state(false)
   let now = $state(Date.now())
@@ -47,7 +52,19 @@
     return (b.received_at ?? '').localeCompare(a.received_at ?? '') || b.id - a.id
   }
 
+  function openBeacon(hex) {
+    detailHex = hex
+    history.pushState(null, '', `#balise/${encodeURIComponent(hex)}`)
+    window.scrollTo(0, 0)
+  }
+
+  function closeBeacon() {
+    detailHex = null
+    showTab(tab)
+  }
+
   function showTab(name) {
+    detailHex = null
     tab = name
     const hash = { beacons: '#balises', map: '#carte' }[name] ?? '#receptions'
     history.replaceState(null, '', hash)
@@ -67,10 +84,17 @@
       if (isReception(e)) {
         events = [e, ...events].sort(byReception).slice(0, MAX_EVENTS)
       }
+      if (detailHex && e.hex_id === detailHex) detailRefresh++
       refreshTables()
     }
     const clock = setInterval(() => (now = Date.now()), 1000)
+    const onPop = () => {
+      detailHex = hashHex()
+      if (!detailHex) tab = tabs[location.hash] ?? 'receptions'
+    }
+    window.addEventListener('popstate', onPop)
     return () => {
+      window.removeEventListener('popstate', onPop)
       src.close()
       clearInterval(clock)
     }
@@ -153,7 +177,10 @@
 </nav>
 
 <main>
-  {#if tab === 'receptions'}
+  {#if detailHex}
+    <BeaconDetail hex={detailHex} refresh={detailRefresh} onclose={closeBeacon}
+                  label={(x) => exclusionLabel[x] ?? x ?? ''} />
+  {:else if tab === 'receptions'}
     <table>
       <thead>
         <tr>
@@ -168,7 +195,9 @@
             <td>{localTime(e.received_at)}</td>
             <td>{e.station_id ?? ''}</td>
             <td>{e.generation ?? ''}</td>
-            <td class="mono">{e.hex_id ?? ''}</td>
+            <td class="mono">
+              {#if e.hex_id}<button class="link" onclick={() => openBeacon(e.hex_id)}>{e.hex_id}</button>{/if}
+            </td>
             <td>{e.country_name ?? ''}</td>
             <td class="num">{mhz(e.frequency_hz)}</td>
             <td class="num">{e.snr_db ?? ''}</td>
@@ -181,7 +210,7 @@
       </tbody>
     </table>
   {:else if tab === 'map'}
-    <BeaconMap {beacons} label={(x) => exclusionLabel[x] ?? x ?? ''} />
+    <BeaconMap {beacons} label={(x) => exclusionLabel[x] ?? x ?? ''} onselect={openBeacon} />
   {:else}
     <table>
       <thead>
@@ -193,7 +222,7 @@
       <tbody>
         {#each beacons as b (b.hex_id)}
           <tr class:alertable={b.alert_exclusion === 'eligible'}>
-            <td class="mono">{b.hex_id}</td>
+            <td class="mono"><button class="link" onclick={() => openBeacon(b.hex_id)}>{b.hex_id}</button></td>
             <td>{b.generation ?? ''}</td>
             <td>{b.country_name ?? ''}</td>
             <td class="num">{b.frames}</td>

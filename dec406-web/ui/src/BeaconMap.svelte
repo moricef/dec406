@@ -4,7 +4,7 @@
   import 'leaflet/dist/leaflet.css'
 
   // beacons: the /api/v1/beacons list; label: alert status in plain words
-  let { beacons, label } = $props()
+  let { beacons, label, onselect } = $props()
 
   let el
   let map
@@ -37,6 +37,11 @@
       line.append(key, document.createTextNode(v))
       div.append(line)
     }
+    const open = document.createElement('button')
+    open.className = 'link'
+    open.textContent = 'ouvrir la fiche'
+    open.onclick = () => onselect?.(b.hex_id)
+    div.append(open)
     return div
   }
 

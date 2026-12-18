@@ -340,3 +340,28 @@ func TestEventFilterSeveralKinds(t *testing.T) {
 		t.Fatalf("frame,rejected: %d events", len(ev))
 	}
 }
+
+func TestBeaconDetail(t *testing.T) {
+	s, b := newTestStore(t)
+	for _, l := range fixture(t) {
+		s.Ingest(l)
+	}
+	s.Ingest(event(t, 2, map[string]any{"session_id": "d", "sequence": 1,
+		"received_at": "2026-12-18T12:00:00.000Z", "snr_db": 3.0}))
+	h := (&API{store: s, broker: b}).Routes()
+	var d beaconDetail
+	getJSON(t, h, "/api/v1/beacons/9C97FFFE1A8F00000000000", &d)
+	if len(d.Receptions) != 2 || d.Receptions[0].SnrDb == nil || *d.Receptions[0].SnrDb == 3.0 {
+		t.Fatalf("receptions newest first: %+v", d.Receptions)
+	}
+	var latest map[string]any
+	json.Unmarshal(d.Latest, &latest)
+	if latest["tac"].(float64) != 65535 || latest["received_at"] == "2026-12-18T12:00:00.000Z" {
+		t.Fatalf("latest frame: %v", latest)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/beacons/NOPE", nil))
+	if rec.Code != 404 {
+		t.Fatalf("unknown beacon: %d", rec.Code)
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -54,6 +55,7 @@ func (a *API) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/events", a.events)
 	mux.HandleFunc("GET /api/v1/beacons", a.beacons)
+	mux.HandleFunc("GET /api/v1/beacons/{hex}", a.beacon)
 	mux.HandleFunc("GET /api/v1/stations", a.stations)
 	mux.HandleFunc("GET /api/v1/stream", a.stream)
 	mux.Handle("GET /", uiHandler())
@@ -156,6 +158,55 @@ func (a *API) beacons(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, out)
+}
+
+type reception struct {
+	ID             int64    `json:"id"`
+	Station        string   `json:"station_id"`
+	ReceivedAt     *string  `json:"received_at"`
+	FrequencyHz    *float64 `json:"frequency_hz"`
+	SnrDb          *float64 `json:"snr_db"`
+	AlertExclusion *string  `json:"alert_exclusion"`
+}
+
+type beaconDetail struct {
+	HexID      string          `json:"hex_id"`
+	Latest     json.RawMessage `json:"latest"`
+	Receptions []reception     `json:"receptions"`
+}
+
+// GET /api/v1/beacons/{hex}?limit=500: the latest frame of one beacon, as
+// dec406 wrote it, and its receptions, newest first.
+func (a *API) beacon(w http.ResponseWriter, r *http.Request) {
+	hex := r.PathValue("hex")
+	d := beaconDetail{HexID: hex, Receptions: []reception{}}
+	var raw string
+	err := a.store.db.QueryRow(`SELECT raw FROM events WHERE event = 'frame' AND hex_id = ?
+        ORDER BY ts DESC, id DESC LIMIT 1`, hex).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "unknown beacon", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	d.Latest = json.RawMessage(raw)
+	rows, err := a.store.db.Query(`SELECT id, station, ts, frequency_hz, snr_db, alert_exclusion
+        FROM events WHERE event = 'frame' AND hex_id = ? ORDER BY ts DESC, id DESC LIMIT ?`,
+		hex, intParam(r, "limit", 500, 5000))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var x reception
+		if rows.Scan(&x.ID, &x.Station, &x.ReceivedAt, &x.FrequencyHz, &x.SnrDb, &x.AlertExclusion) == nil {
+			d.Receptions = append(d.Receptions, x)
+		}
+	}
+	writeJSON(w, d)
 }
 
 type station struct {
