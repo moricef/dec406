@@ -61,7 +61,8 @@
     if (!b.mail_status) return 'pas de courriel du scanner'
     const t = new Date(b.mail_at).toLocaleTimeString('fr-FR')
     const test = b.mail_test ? ' (essai)' : ''
-    return { sending: `courriel en cours d'envoi${test}`,
+    return { requested: `courriel demandé${test}`,
+             sending: `courriel en cours d'envoi${test}`,
              sent: `courriel envoyé à ${t}${test}`,
              failed: `ÉCHEC du courriel à ${t}${test}` }[b.mail_status] ?? b.mail_status
   }

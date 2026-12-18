@@ -27,15 +27,18 @@
   const mails = $derived.by(() => {
     const byAlert = new Map()
     for (const m of detail?.mails ?? []) {
-      const k = `${m.station_id}/${m.session_id}/${m.alert_id}`
+      // graywolf records the outcome in a session "mail-<boot>-<decoder session>"
+      const session = (m.session_id ?? '').replace(/^mail-\d+-/, '')
+      const k = `${m.station_id}/${session}/${m.alert_id}`
       const prev = byAlert.get(k)
-      if (!prev || prev.status === 'sending') byAlert.set(k, { ...m, sentAt: prev?.time ?? m.time })
-      else if (m.status === 'sending') prev.sentAt = m.time
+      const pending = (s) => s === 'sending' || s === 'requested'
+      if (!prev || pending(prev.status)) byAlert.set(k, { ...m, sentAt: prev?.time ?? m.time })
+      else if (pending(m.status)) prev.sentAt = m.time
     }
     return [...byAlert.values()]
   })
 
-  const mailStatus = { sending: "en cours d'envoi", sent: 'envoyé', failed: 'échec' }
+  const mailStatus = { requested: 'demandé', sending: "en cours d'envoi", sent: 'envoyé', failed: 'échec' }
   const yesNo = (v) => (v == null ? '—' : v ? 'oui' : 'non')
   const when = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR') : '—')
   const coord = (lat, lon) => (lat == null ? '—' : `${lat.toFixed(5)}, ${lon.toFixed(5)}`)
@@ -180,7 +183,7 @@
               <td>{when(m.sentAt)}</td>
               <td>{m.station_id ?? '(unnamed)'}</td>
               <td class="num">{m.alert_id}</td>
-              <td>{mailStatus[m.status] ?? m.status}</td>
+              <td>{mailStatus[m.status] ?? m.status}{m.error ? ` : ${m.error}` : ''}</td>
               <td class="num">{m.exit_code ?? '—'}</td>
               <td>{yesNo(m.test_mode)}</td>
             </tr>
