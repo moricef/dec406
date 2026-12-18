@@ -7,6 +7,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -212,10 +214,21 @@ int json_format_reception(char *buf, size_t size, const dec406_reception_t *rx,
 
 /* ---------- queue and writer ---------- */
 
+typedef enum { SINK_STREAM, SINK_FILE, SINK_UDP } sink_kind_t;
+
+typedef struct {
+    sink_kind_t kind;
+    int fd;
+    int broken;        /* stream closed by the reader: no more writes */
+    int failing;       /* file or UDP in an error streak (warned once) */
+    char name[96];
+} sink_t;
+
 static struct {
     int enabled;
-    int fd;
-    int broken;
+    sink_t sink[JSON_MAX_SINKS];
+    int n_sinks;
+    int stdout_taken;
     char station[64];
     char session[17];
     uint64_t sequence;            /* assigned under lock, in queue order */
@@ -226,7 +239,7 @@ static struct {
     int stop;
     unsigned long dropped;
     pthread_t writer;
-} J = { .lock = PTHREAD_MUTEX_INITIALIZER, .avail = PTHREAD_COND_INITIALIZER, .fd = -1 };
+} J = { .lock = PTHREAD_MUTEX_INITIALIZER, .avail = PTHREAD_COND_INITIALIZER };
 
 static struct timespec stop_at;
 
@@ -238,6 +251,85 @@ static int stop_deadline_passed(void) {
     return ms >= CLOSE_GRACE_MS;
 }
 
+/* Stream (stdout, pipe): wait for room, then write at most PIPE_BUF bytes,
+ * which a pipe accepts without blocking, so a reader that keeps the pipe
+ * open without reading delays shutdown by CLOSE_GRACE_MS only.
+ * Returns 0, or -1 when the stream is closed or the deadline passed. */
+static int write_stream(int fd, const char *line, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        pthread_mutex_lock(&J.lock);
+        int give_up = J.stop && stop_deadline_passed();
+        pthread_mutex_unlock(&J.lock);
+        if (give_up) return -1;
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+        int pr = poll(&pfd, 1, 200);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr == 0) continue;
+        if (pr < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+        size_t chunk = len - off < PIPE_BUF ? len - off : PIPE_BUF;
+        ssize_t w = write(fd, line + off, chunk);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
+
+/* File: an error (disk full, ...) loses this line only; later lines are
+ * tried again, so the file resumes once there is room. */
+static int write_file(int fd, const char *line, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, line + off, len - off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
+
+/* UDP: one datagram per event, never blocking; a silent or unreachable
+ * destination loses the datagram and nothing else. */
+static int write_udp(int fd, const char *line, size_t len) {
+    for (;;) {
+        ssize_t w = send(fd, line, len, MSG_DONTWAIT);
+        if (w < 0 && errno == EINTR) continue;
+        return (w == (ssize_t)len) ? 0 : -1;
+    }
+}
+
+static void write_all_sinks(const char *line) {
+    size_t len = strlen(line);
+    for (int k = 0; k < J.n_sinks; k++) {
+        sink_t *s = &J.sink[k];
+        pthread_mutex_lock(&J.lock);
+        int broken = s->broken;
+        pthread_mutex_unlock(&J.lock);
+        if (broken) continue;
+        int rc = s->kind == SINK_STREAM ? write_stream(s->fd, line, len)
+               : s->kind == SINK_FILE   ? write_file(s->fd, line, len)
+               :                          write_udp(s->fd, line, len);
+        int err = errno;
+        pthread_mutex_lock(&J.lock);
+        if (rc != 0) {
+            J.dropped++;
+            if (s->kind == SINK_STREAM) {
+                s->broken = 1;
+                DWARN("json: %s closed or failed, further events to it are dropped\n", s->name);
+            } else if (!s->failing) {
+                s->failing = 1;
+                DWARN("json: writing to %s failed (%s), events are dropped until it recovers\n",
+                      s->name, strerror(err));
+            }
+        } else if (s->failing) {
+            s->failing = 0;
+            DWARN("json: %s recovered\n", s->name);
+        }
+        pthread_mutex_unlock(&J.lock);
+    }
+}
+
 static void *writer_main(void *arg) {
     (void)arg;
     pthread_mutex_lock(&J.lock);
@@ -247,48 +339,25 @@ static void *writer_main(void *arg) {
         char *line = J.q[J.head];
         J.head = (J.head + 1) % JSON_QUEUE_CAP;
         J.count--;
-        int broken = J.broken;
         pthread_mutex_unlock(&J.lock);
-
-        /* Wait for room, then write at most PIPE_BUF bytes, which a pipe
-         * accepts without blocking: a reader that keeps the pipe open
-         * without reading can then delay shutdown by CLOSE_GRACE_MS only. */
-        size_t len = strlen(line), off = 0;
-        while (!broken && off < len) {
-            /* The deadline also applies to a slow reader that keeps up. */
-            pthread_mutex_lock(&J.lock);
-            int give_up = J.stop && stop_deadline_passed();
-            pthread_mutex_unlock(&J.lock);
-            if (give_up) { broken = 1; break; }
-            struct pollfd pfd = { .fd = J.fd, .events = POLLOUT };
-            int pr = poll(&pfd, 1, 200);
-            if (pr < 0 && errno == EINTR) continue;
-            if (pr == 0) continue;
-            if (pr < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-                broken = 1;
-                break;
-            }
-            size_t chunk = len - off < PIPE_BUF ? len - off : PIPE_BUF;
-            ssize_t w = write(J.fd, line + off, chunk);
-            if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) broken = 1; else off += (size_t)w;
-        }
+        write_all_sinks(line);
         free(line);
-
         pthread_mutex_lock(&J.lock);
-        if (broken && !J.broken) {
-            J.broken = 1;
-            DWARN("json: output closed or failed, further events are dropped\n");
-        }
-        if (broken) J.dropped++;
     }
     pthread_mutex_unlock(&J.lock);
     return NULL;
 }
 
 /* Called with J.lock held. */
+static int all_sinks_broken_locked(void) {
+    for (int k = 0; k < J.n_sinks; k++)
+        if (!J.sink[k].broken) return 0;
+    return 1;
+}
+
+/* Called with J.lock held. */
 static void enqueue_locked(char *line) {
-    if (J.broken || J.count == JSON_QUEUE_CAP) {
+    if (all_sinks_broken_locked() || J.count == JSON_QUEUE_CAP) {
         J.dropped++;
         free(line);
         return;
@@ -322,23 +391,73 @@ static void copy_utf8(char *dst, size_t size, const char *src) {
     dst[o] = '\0';
 }
 
-int json_out_open(const char *dest, const char *station_id) {
-    if (!dest || !*dest || J.enabled) return -1;
+/* "udp://host:port" or "udp://[v6addr]:port": a connected datagram socket. */
+static int open_udp(const char *spec) {
+    char host[256];
+    const char *hp = spec + 6, *port;
+    if (*hp == '[') {
+        const char *e = strchr(hp, ']');
+        if (!e || e[1] != ':' || (size_t)(e - hp - 1) >= sizeof host) return -1;
+        memcpy(host, hp + 1, (size_t)(e - hp - 1));
+        host[e - hp - 1] = '\0';
+        port = e + 2;
+    } else {
+        const char *c = strrchr(hp, ':');
+        if (!c || (size_t)(c - hp) >= sizeof host || c == hp) return -1;
+        memcpy(host, hp, (size_t)(c - hp));
+        host[c - hp] = '\0';
+        port = c + 1;
+    }
+    if (!*port) return -1;
+    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM };
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, port, &hints, &res) != 0) return -1;
+    int fd = -1;
+    for (struct addrinfo *a = res; a && fd < 0; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
+        if (fd >= 0 && connect(fd, a->ai_addr, a->ai_addrlen) != 0) {
+            close(fd);
+            fd = -1;
+        }
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
+int json_out_add(const char *dest) {
+    if (!dest || !*dest || J.enabled || J.n_sinks == JSON_MAX_SINKS) return -1;
+    sink_t *s = &J.sink[J.n_sinks];
+    *s = (sink_t){ .fd = -1 };
+    snprintf(s->name, sizeof s->name, "%s", strcmp(dest, "-") == 0 ? "stdout" : dest);
+    if (strcmp(dest, "-") == 0) {
+        if (J.stdout_taken) return -1;
+        s->kind = SINK_STREAM;
+        s->fd = dup(STDOUT_FILENO);
+        if (s->fd < 0) return -1;
+        fflush(stdout);
+        dup2(STDERR_FILENO, STDOUT_FILENO);   /* human-readable output to stderr */
+        J.stdout_taken = 1;
+    } else if (strncmp(dest, "udp://", 6) == 0) {
+        s->kind = SINK_UDP;
+        s->fd = open_udp(dest);
+        if (s->fd < 0) return -1;
+    } else {
+        s->kind = SINK_FILE;
+        s->fd = open(dest, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (s->fd < 0) return -1;
+    }
+    J.n_sinks++;
+    return 0;
+}
+
+int json_out_start(const char *station_id) {
+    if (J.enabled || J.n_sinks == 0) return -1;
     pthread_mutex_lock(&J.lock);
-    J.stop = J.broken = 0;
+    J.stop = 0;
     J.head = J.count = 0;
     J.dropped = 0;
     J.sequence = 0;
     pthread_mutex_unlock(&J.lock);
-    if (strcmp(dest, "-") == 0) {
-        J.fd = dup(STDOUT_FILENO);
-        if (J.fd < 0) return -1;
-        fflush(stdout);
-        dup2(STDERR_FILENO, STDOUT_FILENO);   /* human-readable output to stderr */
-    } else {
-        J.fd = open(dest, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-        if (J.fd < 0) return -1;
-    }
     signal(SIGPIPE, SIG_IGN);
     copy_utf8(J.station, sizeof J.station, station_id ? station_id : "");
     struct timespec ts;
@@ -347,13 +466,14 @@ int json_out_open(const char *dest, const char *station_id) {
                               (unsigned long long)ts.tv_nsec ^
                               ((unsigned long long)getpid() << 40);
     snprintf(J.session, sizeof J.session, "%016llx", seed);
-    if (pthread_create(&J.writer, NULL, writer_main, NULL) != 0) {
-        close(J.fd);
-        J.fd = -1;
-        return -1;
-    }
+    if (pthread_create(&J.writer, NULL, writer_main, NULL) != 0) return -1;
     J.enabled = 1;
     return 0;
+}
+
+int json_out_open(const char *dest, const char *station_id) {
+    if (json_out_add(dest) != 0) return -1;
+    return json_out_start(station_id);
 }
 
 int json_out_enabled(void) { return J.enabled; }
@@ -373,8 +493,9 @@ void json_out_close(void) {
     pthread_cond_signal(&J.avail);
     pthread_mutex_unlock(&J.lock);
     pthread_join(J.writer, NULL);
-    close(J.fd);
-    J.fd = -1;
+    for (int k = 0; k < J.n_sinks; k++) close(J.sink[k].fd);
+    J.n_sinks = 0;
+    J.stdout_taken = 0;
     J.enabled = 0;
 }
 

@@ -15,9 +15,17 @@
 #define JSON_SCHEMA_VERSION 1
 #define JSON_QUEUE_CAP 256
 
-/* dest: "-" for standard output, otherwise a file opened in append mode.
- * With "-", the program's own printed output is moved to standard error so
- * that standard output carries JSON only. Returns 0, or -1 on error. */
+#define JSON_MAX_SINKS 4
+
+/* Add one destination, before json_out_start: "-" for standard output,
+ * "udp://host:port" (or "udp://[v6]:port") for datagrams, otherwise a file
+ * opened in append mode. With "-", the program's own printed output moves to
+ * standard error so that standard output carries JSON only. Every event goes
+ * to every destination. Returns 0, or -1 on error. */
+int json_out_add(const char *dest);
+/* Start the writer thread once the destinations are added. */
+int json_out_start(const char *station_id);
+/* json_out_add(dest) then json_out_start(station_id). */
 int json_out_open(const char *dest, const char *station_id);
 int json_out_enabled(void);
 /* Drain the queue, stop the writer thread and close the destination. */

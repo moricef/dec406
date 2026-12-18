@@ -180,11 +180,16 @@ puis capture en continu via l'API asynchrone de librtlsdr.
 ```bash
 ./build/dec406_scan 406.0M 406.1M --json receptions.jsonl --station F4MLV-01
 ./build/dec406_scan 406.0M 406.1M --json - | python3 mon_appli.py
+./build/dec406_scan 406.0M 406.1M --json receptions.jsonl --json udp://192.168.1.50:4060
 ```
 
 `--json` écrit un événement JSON par ligne (JSON Lines), dans un fichier
-ouvert en ajout ou, avec `-`, sur la sortie standard ; le texte habituel
-passe alors sur la sortie d'erreur. Chaque salve décodée donne un événement
+ouvert en ajout, sur la sortie standard avec `-` (le texte habituel passe
+alors sur la sortie d'erreur) ou en UDP avec `udp://hôte:port`
+(`udp://[adresse IPv6]:port` en IPv6), un datagramme par événement. L'option
+se répète jusqu'à quatre fois et chaque événement part vers toutes les
+destinations. Une destination UDP muette ou un disque plein ne font perdre
+que les événements concernés, sans arrêter les autres sorties. Chaque salve décodée donne un événement
 `frame` (trame acceptée) ou `rejected` (avec son motif), le scanner émet un
 `status` toutes les 15 s et un `error` si le récepteur s'arrête. Les champs
 sont décrits par `docs/json_events.schema.json`. Un lecteur lent ou arrêté ne

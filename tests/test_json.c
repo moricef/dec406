@@ -10,6 +10,10 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,6 +200,105 @@ int main(int argc, char **argv) {
             unlink(f);
         }
     }
+
+    fprintf(stderr, "UDP and file outputs together\n");
+    {
+        int rx4 = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in a4 = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        bind(rx4, (struct sockaddr *)&a4, sizeof a4);
+        socklen_t al = sizeof a4;
+        getsockname(rx4, (struct sockaddr *)&a4, &al);
+        int rx6 = socket(AF_INET6, SOCK_DGRAM, 0);
+        struct sockaddr_in6 a6 = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+        int have6 = rx6 >= 0 && bind(rx6, (struct sockaddr *)&a6, sizeof a6) == 0;
+        al = sizeof a6;
+        if (have6) getsockname(rx6, (struct sockaddr *)&a6, &al);
+        char u4[64], u6[64];
+        snprintf(u4, sizeof u4, "udp://127.0.0.1:%u", ntohs(a4.sin_port));
+        snprintf(u6, sizeof u6, "udp://[::1]:%u", ntohs(a6.sin6_port));
+        const char *f = "test_json_multi.jsonl";
+        unlink(f);
+        int ok = json_out_add(u4) == 0 && json_out_add(f) == 0 &&
+                 (!have6 || json_out_add(u6) == 0) && json_out_start("U") == 0;
+        check("three outputs opened", ok);
+        for (int i = 0; i < 50; i++) json_out_error("multi");
+        json_out_close();
+        fcntl(rx4, F_SETFL, O_NONBLOCK);
+        char d[4096];
+        int n4 = 0, whole = 1;
+        ssize_t k;
+        while ((k = recv(rx4, d, sizeof d, 0)) > 0) {
+            n4++;
+            if (d[k - 1] != '\n' || d[0] != '{') whole = 0;
+        }
+        check("50 datagrams over IPv4", n4 == 50);
+        check("one whole event per datagram", whole);
+        if (have6) {
+            fcntl(rx6, F_SETFL, O_NONBLOCK);
+            int n6 = 0;
+            while (recv(rx6, d, sizeof d, 0) > 0) n6++;
+            check("50 datagrams over IPv6", n6 == 50);
+        }
+        FILE *in = fopen(f, "r");
+        int nf = 0;
+        while (in && fgets(d, sizeof d, in)) nf++;
+        if (in) fclose(in);
+        check("50 lines in the file as well", nf == 50);
+        unlink(f);
+        close(rx4);
+        if (rx6 >= 0) close(rx6);
+    }
+
+    fprintf(stderr, "UDP with nobody listening, file still complete\n");
+    {
+        int tmp = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in a4 = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        bind(tmp, (struct sockaddr *)&a4, sizeof a4);
+        socklen_t al = sizeof a4;
+        getsockname(tmp, (struct sockaddr *)&a4, &al);
+        close(tmp);                     /* port now free: ICMP port unreachable */
+        char u4[64];
+        snprintf(u4, sizeof u4, "udp://127.0.0.1:%u", ntohs(a4.sin_port));
+        const char *f = "test_json_mute.jsonl";
+        unlink(f);
+        json_out_add(u4);
+        json_out_add(f);
+        json_out_start("M");
+        for (int i = 0; i < 100; i++) { json_out_error("mute"); usleep(200); }
+        struct timespec t0;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        json_out_close();
+        check("close is immediate", ms_since(&t0) < 500.0);
+        FILE *in = fopen(f, "r");
+        char d[4096];
+        int nf = 0;
+        while (in && fgets(d, sizeof d, in)) nf++;
+        if (in) fclose(in);
+        check("file got all 100 events", nf == 100);
+        unlink(f);
+    }
+
+    fprintf(stderr, "Full disk on one output does not stop the others\n");
+    {
+        const char *f = "test_json_full.jsonl";
+        unlink(f);
+        int ok = json_out_add("/dev/full") == 0 && json_out_add(f) == 0 && json_out_start("F") == 0;
+        for (int i = 0; i < 20; i++) json_out_error("full");
+        json_out_close();
+        FILE *in = fopen(f, "r");
+        char d[4096];
+        int nf = 0;
+        while (in && fgets(d, sizeof d, in)) nf++;
+        if (in) fclose(in);
+        check("other file got all 20 events", ok && nf == 20);
+        check("every failed write counted", json_out_dropped() == 20);
+        unlink(f);
+    }
+
+    fprintf(stderr, "Invalid UDP destinations\n");
+    check("missing port refused", json_out_add("udp://localhost") != 0);
+    check("empty host refused", json_out_add("udp://:4060") != 0);
+    check("unknown host refused", json_out_add("udp://no-such-host.invalid:4060") != 0);
 
     fprintf(stderr, "Shutdown with a slow but active reader\n");
     {
