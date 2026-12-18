@@ -22,6 +22,20 @@
   const sgb = $derived(f.generation === 'SGB')
   const history = $derived(detail ? [...detail.receptions].reverse() : [])
 
+  // One row per alert: its outcome once known, else the sending event.
+  // alert_id restarts with each scanner session.
+  const mails = $derived.by(() => {
+    const byAlert = new Map()
+    for (const m of detail?.mails ?? []) {
+      const k = `${m.station_id}/${m.session_id}/${m.alert_id}`
+      const prev = byAlert.get(k)
+      if (!prev || prev.status === 'sending') byAlert.set(k, { ...m, sentAt: prev?.time ?? m.time })
+      else if (m.status === 'sending') prev.sentAt = m.time
+    }
+    return [...byAlert.values()]
+  })
+
+  const mailStatus = { sending: "en cours d'envoi", sent: 'envoyé', failed: 'échec' }
   const yesNo = (v) => (v == null ? '—' : v ? 'oui' : 'non')
   const when = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR') : '—')
   const coord = (lat, lon) => (lat == null ? '—' : `${lat.toFixed(5)}, ${lon.toFixed(5)}`)
@@ -107,7 +121,7 @@
       <div class="card">
         <h3>Dernier décodage</h3>
         <dl>
-          <dt>Reçue</dt><dd>{when(f.received_at)} ({f.station_id ?? '—'})</dd>
+          <dt>Reçue</dt><dd>{when(f.received_at)} — {f.station_id ?? '(unnamed)'}</dd>
           <dt>Fréquence</dt><dd>{f.frequency_hz == null ? '—' : `${(f.frequency_hz / 1e6).toFixed(4)} MHz`}</dd>
           <dt>SNR</dt><dd>{f.snr_db ?? '—'} dB</dd>
           <dt>Bits corrigés</dt><dd>{f.bch?.corrected_bits ?? '—'} ({f.bch?.confidence === 'doubtful' ? 'douteuse' : 'propre'})</dd>
@@ -151,9 +165,30 @@
       {/each}
     </div>
 
+    <h3>Courriels d'alerte du scanner ({mails.length})</h3>
+    {#if mails.length === 0}
+      <p class="muted">aucun courriel envoyé pour cette balise</p>
+    {:else}
+      <table>
+        <thead><tr><th>Heure</th><th>Station</th><th class="num">Alerte</th><th>État</th><th class="num">Code</th><th>Essai</th></tr></thead>
+        <tbody>
+          {#each mails as m}
+            <tr class={m.status === 'failed' ? 'mail-failed' : ''}>
+              <td>{when(m.sentAt)}</td>
+              <td>{m.station_id ?? '(unnamed)'}</td>
+              <td class="num">{m.alert_id}</td>
+              <td>{mailStatus[m.status] ?? m.status}</td>
+              <td class="num">{m.exit_code ?? '—'}</td>
+              <td>{yesNo(m.test_mode)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+
     <h3>Réceptions ({detail.receptions.length})</h3>
     <table>
-      <thead><tr><th>Heure</th><th>Station</th><th>MHz</th><th>SNR</th><th>Statut</th></tr></thead>
+      <thead><tr><th>Heure</th><th>Station</th><th class="num">MHz</th><th class="num">SNR</th><th>Statut</th></tr></thead>
       <tbody>
         {#each detail.receptions as x (x.id)}
           <tr>

@@ -47,6 +47,12 @@ typedef struct {
 void json_out_status(const json_status_t *st);
 void json_out_error(const char *what);
 
+/* alert event: how an alert mail went (sending, then sent or failed).
+ * Matches scan_alert_reporter_fn, so it can be passed to
+ * scan_alert_set_reporter(). */
+#include "scan_alert.h"
+void json_out_alert(const scan_alert_report_t *r);
+
 /* Formatting only (no queue): writes one event line, without the newline,
  * into buf. Returns the length, or -1 if it did not fit. For tests. */
 int json_format_reception(char *buf, size_t size, const dec406_reception_t *rx,

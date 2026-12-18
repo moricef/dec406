@@ -128,6 +128,9 @@ type beacon struct {
 	AlertExclusion *string  `json:"alert_exclusion"`
 	Lat            *float64 `json:"lat"`
 	Lon            *float64 `json:"lon"`
+	MailStatus     *string  `json:"mail_status"`
+	MailAt         *string  `json:"mail_at"`
+	MailTest       *bool    `json:"mail_test"`
 }
 
 // GET /api/v1/beacons: one entry per Hex ID seen in a frame event, with the
@@ -138,10 +141,17 @@ func (a *API) beacons(w http.ResponseWriter, r *http.Request) {
                                                 ORDER BY ts DESC, id DESC) rn
                    FROM events WHERE event = 'frame' AND hex_id IS NOT NULL),
              g AS (SELECT hex_id, COUNT(*) n, COUNT(DISTINCT station) st,
-                          MIN(ts) first, MAX(ts) last FROM f GROUP BY hex_id)
+                          MIN(ts) first, MAX(ts) last FROM f GROUP BY hex_id),
+             m AS (SELECT hex_id, ts, json_extract(raw, '$.status') status,
+                          json_extract(raw, '$.test_mode') test,
+                          ROW_NUMBER() OVER (PARTITION BY hex_id ORDER BY ts DESC, id DESC) rn
+                   FROM events WHERE event = 'alert' AND hex_id IS NOT NULL)
         SELECT f.hex_id, f.generation, f.country_name, g.n, g.st, g.first, g.last,
-               f.frequency_hz, f.snr_db, f.alert_exclusion, f.lat, f.lon
-        FROM f JOIN g ON g.hex_id = f.hex_id WHERE f.rn = 1
+               f.frequency_hz, f.snr_db, f.alert_exclusion, f.lat, f.lon,
+               m.status, m.ts, m.test
+        FROM f JOIN g ON g.hex_id = f.hex_id
+        LEFT JOIN m ON m.hex_id = f.hex_id AND m.rn = 1
+        WHERE f.rn = 1
         ORDER BY g.last DESC`)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -153,7 +163,7 @@ func (a *API) beacons(w http.ResponseWriter, r *http.Request) {
 		var b beacon
 		if rows.Scan(&b.HexID, &b.Generation, &b.CountryName, &b.Frames, &b.Stations,
 			&b.FirstSeen, &b.LastSeen, &b.LastFrequency, &b.LastSnr, &b.AlertExclusion,
-			&b.Lat, &b.Lon) == nil {
+			&b.Lat, &b.Lon, &b.MailStatus, &b.MailAt, &b.MailTest) == nil {
 			out = append(out, b)
 		}
 	}
@@ -173,13 +183,15 @@ type beaconDetail struct {
 	HexID      string          `json:"hex_id"`
 	Latest     json.RawMessage `json:"latest"`
 	Receptions []reception     `json:"receptions"`
+	// alert events of this beacon (sending, sent, failed), newest first
+	Mails []json.RawMessage `json:"mails"`
 }
 
 // GET /api/v1/beacons/{hex}?limit=500: the latest frame of one beacon, as
 // dec406 wrote it, and its receptions, newest first.
 func (a *API) beacon(w http.ResponseWriter, r *http.Request) {
 	hex := r.PathValue("hex")
-	d := beaconDetail{HexID: hex, Receptions: []reception{}}
+	d := beaconDetail{HexID: hex, Receptions: []reception{}, Mails: []json.RawMessage{}}
 	var raw string
 	err := a.store.db.QueryRow(`SELECT raw FROM events WHERE event = 'frame' AND hex_id = ?
         ORDER BY ts DESC, id DESC LIMIT 1`, hex).Scan(&raw)
@@ -204,6 +216,19 @@ func (a *API) beacon(w http.ResponseWriter, r *http.Request) {
 		var x reception
 		if rows.Scan(&x.ID, &x.Station, &x.ReceivedAt, &x.FrequencyHz, &x.SnrDb, &x.AlertExclusion) == nil {
 			d.Receptions = append(d.Receptions, x)
+		}
+	}
+	mrows, err := a.store.db.Query(`SELECT raw FROM events WHERE event = 'alert' AND hex_id = ?
+        ORDER BY ts DESC, id DESC LIMIT 100`, hex)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var raw string
+		if mrows.Scan(&raw) == nil {
+			d.Mails = append(d.Mails, json.RawMessage(raw))
 		}
 	}
 	writeJSON(w, d)

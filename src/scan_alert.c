@@ -12,6 +12,8 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <sys/wait.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -388,10 +390,57 @@ static void bits_to_hex(const uint8_t *bits, size_t n_bits, char *out) {
     out[n_nib] = '\0';
 }
 
+static scan_alert_reporter_fn reporter = NULL;
+
+void scan_alert_set_reporter(scan_alert_reporter_fn fn) { reporter = fn; }
+
+static void report(unsigned id, const char *type, const char *hex_id,
+                   double freq_mhz, int test_mode, const char *status, int exit_code) {
+    if (!reporter) return;
+    scan_alert_report_t r = { id, type, hex_id, freq_mhz, test_mode, status, exit_code };
+    reporter(&r);
+}
+
+typedef struct {
+    unsigned id;
+    char type[8];
+    char hex_id[32];
+    double freq_mhz;
+    int test_mode;
+    char cmd[2048];
+    char body_path[96];
+} mail_job_t;
+
+/* Runs sendemail and reports how it ended; detached, so the TLS handshake
+ * (about 1-2 s, more on a slow SMTP server) never blocks decoding. */
+static void *mail_main(void *arg) {
+    mail_job_t *j = arg;
+    int rc = system(j->cmd);
+    unlink(j->body_path);
+    int code = (rc != -1 && WIFEXITED(rc)) ? WEXITSTATUS(rc) : -1;
+    if (code != 0)
+        DWARN("scan_alert: sending the %s alert for %s failed (exit %d)\n",
+              j->type, j->hex_id, code);
+    report(j->id, j->type, j->hex_id, j->freq_mhz, j->test_mode,
+           code == 0 ? "sent" : "failed", code);
+    free(j);
+    return NULL;
+}
+
 int scan_alert_send(const char *type, double freq_mhz, double snr_db,
                     const uint8_t *bits, size_t n_bits,
                     const char *body_text) {
+    return scan_alert_send_ex(type, freq_mhz, snr_db, bits, n_bits, body_text,
+                              scan_alert_extract_hex_id(body_text));
+}
+
+int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
+                       const uint8_t *bits, size_t n_bits,
+                       const char *body_text, const char *hex_id) {
     if (!alerts_enabled) return -1;
+    static unsigned alert_id = 0;
+    unsigned id = ++alert_id;
+    if (!hex_id) hex_id = "";
 
     time_t now = time(NULL);
     struct tm tm_utc;
@@ -432,26 +481,44 @@ int scan_alert_send(const char *type, double freq_mhz, double snr_db,
             utc, type, freq_mhz, snr_db, hex, body_text);
     fclose(fp);
 
-    /* sendemail in the background so the TLS handshake (~1-2 s) doesn't
-     * block the decode pipeline (caused ring overruns on SGB bursts).
-     * The shell takes care of removing the body file after sending. */
+    /* sendemail runs in a detached thread (mail_main) so the TLS handshake
+     * doesn't block the decode pipeline (caused ring overruns on SGB bursts). */
     char subject[128];
     snprintf(subject, sizeof subject,
              "%sAlerte_Balise_406 [%s] f=%.4f MHz",
              scan_alert_test_mode() ? "[TEST] " : "", type, freq_mhz);
 
-    char cmd[2048];
-    snprintf(cmd, sizeof cmd,
-             "( sendemail -f '%s' -u '%s' -t '%s' -s '%s' "
+    mail_job_t *j = calloc(1, sizeof *j);
+    if (!j) {
+        unlink(body_path);
+        report(id, type, hex_id, freq_mhz, scan_alert_test_mode(), "failed", -1);
+        return -1;
+    }
+    j->id = id;
+    snprintf(j->type, sizeof j->type, "%s", type);
+    snprintf(j->hex_id, sizeof j->hex_id, "%s", hex_id);
+    j->freq_mhz = freq_mhz;
+    j->test_mode = scan_alert_test_mode();
+    snprintf(j->body_path, sizeof j->body_path, "%s", body_path);
+    snprintf(j->cmd, sizeof j->cmd,
+             "sendemail -f '%s' -u '%s' -t '%s' -s '%s' "
              "-o tls=yes -o message-file='%s' "
-             "-xu '%s' -xp '%s' 2>/dev/null 1>/dev/null; "
-             "rm -f '%s' ) &",
+             "-xu '%s' -xp '%s' 2>/dev/null 1>/dev/null",
              smtp_user, subject, recipients, smtp_server,
-             body_path, smtp_user, smtp_pass, body_path);
+             body_path, smtp_user, smtp_pass);
 
-    int rc = system(cmd);
-    if (rc != 0) {
-        DWARN("scan_alert: shell fork failed (rc=%d) for %.4f MHz\n", rc, freq_mhz);
+    report(id, type, hex_id, freq_mhz, j->test_mode, "sending", 0);
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    int started = pthread_create(&th, &at, mail_main, j) == 0;
+    pthread_attr_destroy(&at);
+    if (!started) {
+        DWARN("scan_alert: cannot start the mail thread for %.4f MHz\n", freq_mhz);
+        unlink(body_path);
+        report(id, type, hex_id, freq_mhz, j->test_mode, "failed", -1);
+        free(j);
         return -1;
     }
     return 0;

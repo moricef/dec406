@@ -18,15 +18,70 @@
   let now = $state(Date.now())
   let sound = $state(alerts.settings.sound)
   let notif = $state(alerts.notificationState())
+  let audioOk = $state(false)
+  function unlock() {
+    alerts.unlockAudio()
+    setTimeout(() => (audioOk = alerts.audioReady()), 100)
+  }
   let ackTick = $state(0)
+  // What an acknowledgement covers. An alertable beacon: its last frame and
+  // mail, so a newer one raises the alarm again. A beacon in alarm only
+  // because of a mail: that mail, its later frames do not raise it again.
+  const alarmAt = (b) =>
+    b.alert_exclusion !== 'eligible' ? b.mail_at
+      : b.mail_at && b.mail_at > (b.last_seen ?? '') ? b.mail_at : b.last_seen
+  // Alarm: an alertable frame, or a mail the scanner sent (or failed to send).
+  // A mail sent in test mode (DEC406_ALERT_TEST) is shown apart, in orange.
+  const isTestAlarm = (b) => b.alert_exclusion !== 'eligible' && !!b.mail_test
   const activeAlerts = $derived.by(() => {
     ackTick
-    return beacons.filter((b) => b.alert_exclusion === 'eligible' &&
-                                 !alerts.isAcknowledged(b.hex_id, b.last_seen))
+    return beacons.filter((b) => (b.alert_exclusion === 'eligible' || b.mail_status) &&
+                                 !alerts.isAcknowledged(b.hex_id, alarmAt(b)))
+  })
+  const realAlerts = $derived(activeAlerts.filter((b) => !isTestAlarm(b)))
+  const testAlerts = $derived(activeAlerts.filter(isTestAlarm))
+  // numbers, so the effect below is not restarted by every table refresh
+  const realCount = $derived(realAlerts.length)
+  const testCount = $derived(testAlerts.length)
+
+  // While a real alert is not acknowledged: the tab title blinks and the
+  // beeps repeat every 10 s, so it is noticed even without watching the page.
+  $effect(() => {
+    if (!realCount && !testCount) {
+      document.title = 'dec406'
+      return
+    }
+    const alarm = realCount ? `⚠ ALERTE 406 (${realCount})` : `ESSAI 406 (${testCount})`
+    document.title = alarm
+    const blink = setInterval(() => {
+      document.title = document.title === alarm ? 'dec406' : alarm
+    }, 1000)
+    const ring = setInterval(() => alerts.beep(), 10000)
+    return () => {
+      clearInterval(blink)
+      clearInterval(ring)
+      document.title = 'dec406'
+    }
   })
 
+  function mailLabel(b) {
+    if (!b.mail_status) return 'pas de courriel du scanner'
+    const t = new Date(b.mail_at).toLocaleTimeString('fr-FR')
+    const test = b.mail_test ? ' (essai)' : ''
+    return { sending: `courriel en cours d'envoi${test}`,
+             sent: `courriel envoyé à ${t}${test}`,
+             failed: `ÉCHEC du courriel à ${t}${test}` }[b.mail_status] ?? b.mail_status
+  }
+
+  // an acknowledgement or sound setting made in another tab applies here too
+  function syncTabs() {
+    alerts.reload()
+    sound = alerts.settings.sound
+    ackTick++
+  }
+
   function acknowledge(b) {
-    alerts.acknowledge(b.hex_id, b.last_seen)
+    alerts.acknowledge(b.hex_id, alarmAt(b))
     ackTick++
   }
 
@@ -109,6 +164,11 @@
         alerts.beep()
         alerts.notify(e)
       }
+      if (e.event === 'alert' && e.status === 'failed' && !e.test_mode) alerts.beep()
+      if (e.event === 'alert' && e.status === 'sent' && e.test_mode) {
+        alerts.beep()
+        alerts.notify(e, true)
+      }
       if (isReception(e)) {
         events = [e, ...events].sort(byReception).slice(0, MAX_EVENTS)
       }
@@ -166,6 +226,8 @@
   }
 </script>
 
+<svelte:window onpointerdown={unlock} onkeydown={unlock} onstorage={syncTabs} />
+
 <header>
   <h1>dec406</h1>
   <span class="live" class:on={live}>{live ? 'en direct' : 'déconnecté'}</span>
@@ -192,6 +254,9 @@
   </div>
   <div class="alert-controls">
     <label><input type="checkbox" checked={sound} onchange={toggleSound} /> son</label>
+    {#if sound && !audioOk}
+      <span class="mail-failed">cliquer dans la page pour autoriser le son</span>
+    {/if}
     {#if notif === 'default'}
       <button class="small" onclick={askNotifications}>activer les notifications</button>
     {:else if notif === 'denied'}
@@ -202,21 +267,27 @@
   </div>
 </header>
 
-{#if activeAlerts.length}
-  <section class="alerts" role="alert">
-    <strong>{activeAlerts.length} balise(s) potentiellement en détresse</strong>
-    {#each activeAlerts as b (b.hex_id)}
+{#each [[realAlerts, false], [testAlerts, true]] as [list, test]}
+{#if list.length}
+  <section class="alerts" class:test role="alert">
+    <strong>
+      {#if test}Test alerte
+      {:else}{list.length} balise(s) potentiellement en détresse{/if}
+    </strong>
+    {#each list as b (b.hex_id)}
       <div class="alert-line">
         <button class="link" onclick={() => openBeacon(b.hex_id)}>{b.hex_id}</button>
         <span>{b.generation ?? ''} {b.country_name ?? ''}</span>
         <span>{b.last_frequency_hz == null ? '' : `${(b.last_frequency_hz / 1e6).toFixed(4)} MHz`}</span>
         <span>{b.lat == null ? 'sans position' : `${b.lat.toFixed(5)}, ${b.lon.toFixed(5)}`}</span>
         <span>dernière réception il y a {age(b.last_seen)}, {b.frames} trame(s)</span>
+        <span class={b.mail_status === 'failed' ? 'mail-failed' : ''}>{mailLabel(b)}</span>
         <button class="small" onclick={() => acknowledge(b)}>acquitter</button>
       </div>
     {/each}
   </section>
 {/if}
+{/each}
 
 <nav>
   <button class:active={tab === 'receptions'} onclick={() => showTab('receptions')}>
@@ -239,7 +310,7 @@
       <thead>
         <tr>
           <th>Heure</th><th>Station</th><th>Type</th><th>Hex ID</th><th>Pays</th>
-          <th>MHz</th><th>SNR</th><th>Statut</th><th>Position</th>
+          <th class="num">MHz</th><th class="num">SNR</th><th>Statut</th><th>Position</th>
         </tr>
       </thead>
       <tbody>
@@ -269,8 +340,8 @@
     <table>
       <thead>
         <tr>
-          <th>Hex ID</th><th>Type</th><th>Pays</th><th>Trames</th><th>Stations</th>
-          <th>Première</th><th>Dernière</th><th>MHz</th><th>SNR</th><th>Statut</th><th>Position</th>
+          <th>Hex ID</th><th>Type</th><th>Pays</th><th class="num">Trames</th><th class="num">Stations</th>
+          <th>Première</th><th>Dernière</th><th class="num">MHz</th><th class="num">SNR</th><th>Statut</th><th>Position</th>
         </tr>
       </thead>
       <tbody>

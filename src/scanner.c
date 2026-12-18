@@ -286,8 +286,9 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         pthread_mutex_lock(&alert_lock);
         if (scan_alert_decide(&rx.result, freq_mhz, scan_alert_test_mode() != 0) && body)
-            scan_alert_send("SGB", freq_mhz, job->snr_db, bits,
-                            DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS, body);
+            scan_alert_send_ex("SGB", freq_mhz, job->snr_db, bits,
+                               DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS, body,
+                               rx.result.hex_id);
         pthread_mutex_unlock(&alert_lock);
         free(body);
     } else {
@@ -404,8 +405,8 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         pthread_mutex_lock(&alert_lock);
         if (scan_alert_decide(&rx.result, freq_mhz, scan_alert_test_mode() == 1) && body)
-            scan_alert_send("FGB", freq_mhz, job->snr_db, bits, frame_length,
-                            body);
+            scan_alert_send_ex("FGB", freq_mhz, job->snr_db, bits, frame_length,
+                               body, rx.result.hex_id);
         pthread_mutex_unlock(&alert_lock);
         free(body);
     } else if (rc == -2) {

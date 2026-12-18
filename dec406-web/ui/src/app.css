@@ -8,6 +8,11 @@
   --warn: #b3261e;
   --rejected: #8a8f94;
   --alert-bg: #fde8e6;
+  --link: #1565c0;
+  --alert-blink-bg: #ffcdd2;
+  --test-bg: #fff3e0;
+  --test-border: #ef6c00;
+  --test-blink-bg: #ffe0b2;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 14px;
   color: var(--fg);
@@ -25,6 +30,11 @@
     --warn: #ff8a80;
     --rejected: #6d747a;
     --alert-bg: #4a1f1c;
+    --link: #82b1ff;
+    --alert-blink-bg: #6b2622;
+    --test-bg: #4a3214;
+    --test-border: #ffa040;
+    --test-blink-bg: #6b4a1c;
   }
 }
 
@@ -80,14 +90,15 @@ th, td {
   white-space: nowrap;
 }
 thead th { position: sticky; top: 0; background: var(--head); }
-.num { text-align: right; font-variant-numeric: tabular-nums; }
+.num { text-align: center; font-variant-numeric: tabular-nums; }
 .mono { font-family: ui-monospace, 'DejaVu Sans Mono', monospace; }
 tr.rejected { color: var(--rejected); }
 tr.alertable { background: var(--alert-bg); font-weight: 600; }
 
+a { color: var(--link); }
 button.link {
   font: inherit;
-  color: #1e88e5;
+  color: var(--link);
   background: none;
   border: none;
   padding: 0;
@@ -106,3 +117,12 @@ button.small {
   border-radius: 6px; background: var(--alert-bg);
 }
 .alert-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 6px; }
+
+.mail-failed { color: #c62828; font-weight: 600; }
+.alerts.test { border-color: var(--test-border); background: var(--test-bg); }
+
+.alerts { animation: alarm-blink 1s step-end infinite; }
+.alerts.test { animation-name: test-blink; }
+@keyframes test-blink { 50% { background: var(--test-blink-bg); } }
+@keyframes alarm-blink { 50% { background: var(--alert-blink-bg); } }
+@media (prefers-reduced-motion: reduce) { .alerts { animation: none; } }

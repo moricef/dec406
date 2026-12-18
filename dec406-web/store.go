@@ -37,7 +37,7 @@ type Event struct {
 	Raw json.RawMessage `json:"-"`
 }
 
-var knownEvents = map[string]bool{"frame": true, "rejected": true, "status": true, "error": true}
+var knownEvents = map[string]bool{"frame": true, "rejected": true, "status": true, "error": true, "alert": true}
 
 // ParseEvent checks the fields every event must carry.
 func ParseEvent(line []byte) (*Event, error) {

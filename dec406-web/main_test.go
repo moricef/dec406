@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -363,5 +364,39 @@ func TestBeaconDetail(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/beacons/NOPE", nil))
 	if rec.Code != 404 {
 		t.Fatalf("unknown beacon: %d", rec.Code)
+	}
+}
+
+func TestAlertEventsShowMailStatus(t *testing.T) {
+	s, b := newTestStore(t)
+	for _, l := range fixture(t) {
+		s.Ingest(l)
+	}
+	hex := "9C97FFFE1A8F00000000000"
+	for i, st := range []string{"sending", "failed"} {
+		line, _ := json.Marshal(map[string]any{"schema_version": 1, "event": "alert",
+			"station_id": "t", "session_id": "m", "sequence": i + 1,
+			"time": fmt.Sprintf("2030-01-01T00:00:0%d.000Z", i), "alert_id": 1,
+			"generation": "SGB", "hex_id": hex, "status": st, "test_mode": true, "exit_code": 1})
+		if _, err := s.Ingest(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := (&API{store: s, broker: b}).Routes()
+	var bs []beacon
+	getJSON(t, h, "/api/v1/beacons", &bs)
+	found := false
+	for _, x := range bs {
+		if x.HexID == hex {
+			found = true
+			if x.MailStatus == nil || *x.MailStatus != "failed" || x.MailTest == nil || !*x.MailTest {
+				t.Fatalf("mail status: %+v", x)
+			}
+		}
+	}
+	var d beaconDetail
+	getJSON(t, h, "/api/v1/beacons/"+hex, &d)
+	if !found || len(d.Mails) != 2 {
+		t.Fatalf("found %v, mails %d", found, len(d.Mails))
 	}
 }

@@ -25,6 +25,13 @@ export const settings = load()
 settings.sound ??= true
 settings.acked ??= {} // hex_id -> time of the acknowledged frame
 
+// Another tab changed the settings (localStorage 'storage' event).
+export function reload() {
+  const s = load()
+  settings.sound = s.sound ?? settings.sound
+  settings.acked = s.acked ?? {}
+}
+
 export function setSound(on) {
   settings.sound = on
   save(settings)
@@ -45,11 +52,28 @@ export function isAlertable(e) {
   return e.event === 'frame' && e.alert_exclusion === 'eligible'
 }
 
+// Browsers start audio only after a click or key press in the page:
+// unlockAudio() is called on the first one.
 let audio
+export function unlockAudio() {
+  try {
+    audio ??= new AudioContext()
+    if (audio.state === 'suspended') audio.resume()
+  } catch {
+    // no audio output
+  }
+  return audioReady()
+}
+
+export function audioReady() {
+  return audio?.state === 'running'
+}
+
 export function beep() {
   if (!settings.sound) return
   try {
     audio ??= new AudioContext()
+    if (audio.state === 'suspended') audio.resume()
     const t = audio.currentTime
     for (let i = 0; i < 3; i++) {
       const o = audio.createOscillator()
@@ -75,13 +99,16 @@ export async function enableNotifications() {
   return Notification.requestPermission()
 }
 
-export function notify(e) {
+export function notify(e, test = false) {
   if (notificationState() !== 'granted') return
   const where = e.position ? ` — ${e.position.lat.toFixed(4)}, ${e.position.lon.toFixed(4)}` : ''
   try {
-    new Notification(`Balise ${e.generation ?? ''} ${e.hex_id}`, {
-      body: `${e.country_name ?? ''}${where} — ${(e.frequency_hz / 1e6).toFixed(4)} MHz`,
+    new Notification(`${test ? 'ESSAI — ' : ''}Balise ${e.generation ?? ''} ${e.hex_id}`, {
+      body: test
+        ? `courriel d'essai envoyé — ${(e.frequency_hz / 1e6).toFixed(4)} MHz`
+        : `${e.country_name ?? ''}${where} — ${(e.frequency_hz / 1e6).toFixed(4)} MHz`,
       tag: e.hex_id,
+      renotify: true, // a new notification for the same beacon is shown again
       requireInteraction: true,
     })
   } catch {

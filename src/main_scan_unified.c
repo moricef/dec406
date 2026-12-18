@@ -132,6 +132,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "ERROR: cannot start the JSON output\n");
         return 1;
     }
+    if (n_json) scan_alert_set_reporter(json_out_alert);
 
     double f1 = parse_freq(argv[1]);
     double f2 = parse_freq(argv[2]);

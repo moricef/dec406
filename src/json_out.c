@@ -582,3 +582,26 @@ void json_out_error(const char *what) {
     finish_locked(line, b.over ? -1 : (int)b.n);
     pthread_mutex_unlock(&J.lock);
 }
+
+void json_out_alert(const scan_alert_report_t *r) {
+    if (!J.enabled || !r) return;
+    char *line = new_line();
+    if (!line) return;
+    pthread_mutex_lock(&J.lock);
+    jbuf_t b = { line, 0, LINE_MAX_BYTES - 2, 0 };
+    jb_header(&b, "alert", J.station, J.session, ++J.sequence);
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    jb_time(&b, "time", &now);
+    jb_int(&b, "alert_id", (long)r->alert_id);
+    jb_str(&b, "generation", r->type);
+    jb_str(&b, "hex_id", r->hex_id && *r->hex_id ? r->hex_id : NULL);
+    jb_num(&b, "frequency_hz", r->freq_mhz * 1e6, 0);
+    jb_bool(&b, "test_mode", r->test_mode);
+    jb_str(&b, "status", r->status);
+    jb_key(&b, "exit_code");
+    if (strcmp(r->status, "sending") == 0) jb_raw(&b, "null"); else jb_raw(&b, "%d", r->exit_code);
+    jb_raw(&b, "}");
+    finish_locked(line, b.over ? -1 : (int)b.n);
+    pthread_mutex_unlock(&J.lock);
+}

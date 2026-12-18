@@ -43,6 +43,26 @@ int scan_alert_freq_authorised(double freq_mhz);
  * Returns 1 if an otherwise valid alert may be mailed. */
 int scan_alert_channel_allows(double freq_mhz, const char *body_text);
 
+/* How an alert mail went: reported once with status "sending" when it is
+ * handed to sendemail, then "sent" or "failed" (exit_code from sendemail,
+ * -1 when it could not run). Called from the mail thread. */
+typedef struct {
+    unsigned alert_id;
+    const char *type;      /* "FGB" or "SGB" */
+    const char *hex_id;
+    double freq_mhz;
+    int test_mode;         /* DEC406_ALERT_TEST was set */
+    const char *status;
+    int exit_code;
+} scan_alert_report_t;
+typedef void (*scan_alert_reporter_fn)(const scan_alert_report_t *r);
+void scan_alert_set_reporter(scan_alert_reporter_fn fn);
+
+/* Same as scan_alert_send with the Hex ID given instead of read from the text. */
+int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
+                       const uint8_t *bits, size_t n_bits,
+                       const char *body_text, const char *hex_id);
+
 /* Send an alert email. body_text is the full human-readable decode
  * (multi-line). type is "FGB" or "SGB". A summary header (timestamp,
  * type, freq, snr, hex frame) is prepended automatically.

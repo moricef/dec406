@@ -7,7 +7,7 @@
   "required": ["schema_version", "event", "decoder_version", "station_id", "session_id", "sequence"],
   "properties": {
     "schema_version": { "const": 1 },
-    "event": { "enum": ["frame", "rejected", "status", "error"] },
+    "event": { "enum": ["frame", "rejected", "status", "error", "alert"] },
     "decoder_version": { "type": "string" },
     "station_id": { "type": ["string", "null"] },
     "session_id": { "type": "string", "description": "Changes at every start of the scanner." },
@@ -16,9 +16,25 @@
   "oneOf": [
     { "$ref": "#/$defs/reception" },
     { "$ref": "#/$defs/status" },
-    { "$ref": "#/$defs/error" }
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/alert" }
   ],
   "$defs": {
+    "alert": {
+      "description": "How an alert mail went: sending, then sent or failed, with the same alert_id.",
+      "properties": {
+        "event": { "const": "alert" },
+        "time": { "$ref": "#/$defs/time" },
+        "alert_id": { "type": "integer" },
+        "generation": { "enum": ["FGB", "SGB", null] },
+        "hex_id": { "type": ["string", "null"] },
+        "frequency_hz": { "type": ["number", "null"] },
+        "test_mode": { "type": "boolean", "description": "DEC406_ALERT_TEST was set: not a distress alert." },
+        "status": { "enum": ["sending", "sent", "failed"] },
+        "exit_code": { "type": ["integer", "null"], "description": "sendemail exit code; -1 when it could not run; null while sending." }
+      },
+      "required": ["time", "alert_id", "status", "test_mode"]
+    },
     "time": { "type": ["string", "null"], "description": "UTC, ISO 8601 with milliseconds." },
     "reception": {
       "properties": {
