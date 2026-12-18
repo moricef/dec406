@@ -23,7 +23,13 @@
 #define FRAME_1G_LONG 144
 #define FRAME_2G_LENGTH 250
 
+#include "dec406_result.h"
+
 void decode_1g(const uint8_t *bits, int length);
+/* Same printed output as the plain functions; also fill *out when non-NULL. */
+void decode_1g_ex(const uint8_t *bits, int length, dec406_result_t *out);
+void decode_2g_ex(const uint8_t *bits, dec406_result_t *out);
+void decode_beacon_ex(const uint8_t *bits, int length, dec406_result_t *out);
 /* For a systematic BCH code, zero corrected data implies zero parity. */
 int sgb_payload_is_zero(const uint8_t *corrected);
 void decode_2g(const uint8_t *bits);

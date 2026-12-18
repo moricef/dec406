@@ -215,7 +215,25 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                           float *z_score,
                           despread_prn_mode_t *prn_mode)
 {
+    return dsss_receive_burst_info(ota_buffer, buffer_length, sps, fs,
+                                   max_doppler, output_bits, z_score,
+                                   prn_mode, NULL);
+}
+
+int dsss_receive_burst_info(const float complex *ota_buffer,
+                            size_t buffer_length,
+                            float sps,
+                            float fs,
+                            int max_doppler,
+                            uint8_t *output_bits,
+                            float *z_score,
+                            despread_prn_mode_t *prn_mode,
+                            dec406_dsss_info_t *dinfo)
+{
     (void)max_doppler;
+    dec406_dsss_info_t scratch;
+    if (!dinfo) dinfo = &scratch;
+    *dinfo = (dec406_dsss_info_t){ .status = DEC406_DSSS_NONE, .nerr = -1 };
 
     if (!ota_buffer || !output_bits) return -1;
     if (sps < 4.0f || fs <= 0.0f) return -1;
@@ -324,6 +342,7 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
     }
     if (prn_mode)
         *prn_mode = acq.prn_mode;
+    dinfo->self_test_prn = (acq.prn_mode == DESPREAD_PRN_SELF_TEST);
     DIAG("[dsss_demod] selected SGB PRN %s\n",
          despread_prn_mode_name(acq.prn_mode));
 
@@ -411,6 +430,7 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
         uint8_t doubtful[DESPREAD_OUTPUT_BITS];
         float doubtful_z = 0.0f;
         int doubtful_nerr = 0;
+        int doubtful_off = 0;
 
         for (int retry = 0; retry <= 1 && rc != 0; retry++) {
             for (int oi = 0; oi < N_OFFSETS; oi++) {
@@ -449,6 +469,7 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                         memcpy(doubtful, output_bits, sizeof doubtful);
                         doubtful_z = sync->z_comb;
                         doubtful_nerr = nerr;
+                        doubtful_off = offsets[oi];
                     }
                     continue;
                 }
@@ -457,6 +478,11 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                 DIAG("[dsss_demod] BCH validated: boxcar offset %d/%d "
                      "%s loop nerr=%d\n", offsets[oi], isps,
                      retry ? "wide" : "standard", nerr);
+                dinfo->status = DEC406_DSSS_VALIDATED;
+                dinfo->nerr = nerr;
+                dinfo->wide_loop = retry;
+                dinfo->timing_offset = offsets[oi];
+                dinfo->z_score = sync->z_comb;
                 rc = 0;
                 break;
             }
@@ -467,6 +493,10 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
             if (z_score) *z_score = doubtful_z;
             DIAG("[dsss_demod] BCH validated: standard loop nerr=%d, "
                  "no cleaner result\n", doubtful_nerr);
+            dinfo->status = DEC406_DSSS_DOUBTFUL;
+            dinfo->nerr = doubtful_nerr;
+            dinfo->timing_offset = doubtful_off;
+            dinfo->z_score = doubtful_z;
             rc = 0;
         }
 
@@ -476,6 +506,8 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                 despread_sync_t sync = syncs[0];
                 memcpy(output_bits, fallback, sizeof fallback);
                 if (z_score) *z_score = sync.z_comb;
+                dinfo->status = DEC406_DSSS_FALLBACK;
+                dinfo->z_score = sync.z_comb;
                 rc = 0;
 
                 /* E/P/L sub-chip diagnostic on sample-rate buffer.

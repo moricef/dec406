@@ -106,12 +106,16 @@ static int bch2_correct(uint8_t *bits) {
 }
 
 static int correct_frame(uint8_t *bits, int *length,
-                         int *bch1_fixed, int *bch2_fixed) {
+                         int *bch1_fixed, int *bch2_fixed,
+                         dec406_reject_t *why) {
+    *why = DEC406_REJECT_BCH1;
     *bch1_fixed = bch1_correct(bits, FGB_LONG_BITS);
     char s[FGB_LONG_BITS + 1];
     for (int i = 0; i < FGB_LONG_BITS; i++) s[i] = bits[i] ? '1' : '0';
     s[FGB_LONG_BITS] = '\0';
     if (test_bch1(s)) return 0;
+
+    *why = DEC406_REJECT_BCH2;
 
     *length = bits[24] ? FGB_LONG_BITS : FGB_SHORT_BITS;
     *bch2_fixed = 0;
@@ -119,8 +123,13 @@ static int correct_frame(uint8_t *bits, int *length,
         *bch2_fixed = bch2_correct(bits);
         if (*bch2_fixed < 0) return 0;
     }
+    *why = DEC406_REJECT_SYNC_PATTERN;
+    if (!sync_pattern_ok(bits)) return 0;
+    *why = DEC406_REJECT_BCH2;
     if (!(is_orbitography(bits) ? sync_pattern_ok(bits) : frame_bch_ok(bits)))
         return 0;
+
+    *why = DEC406_REJECT_UNKNOWN_MID;
 
     /* Country code sanity check. BCH-1 corrects up to 3 errors and its parity
      * field is only 21 bits wide, so a burst decoded from noise can still
@@ -136,7 +145,19 @@ static int correct_frame(uint8_t *bits, int *length,
     if (strcmp(get_country_name(country), "Unknown") == 0)
         return 0;
 
+    *why = DEC406_REJECT_NONE;
     return 1;
+}
+
+/* How far a failed correct_frame() got, to report the deeper of two tries. */
+static int reject_depth(dec406_reject_t r) {
+    switch (r) {
+        case DEC406_REJECT_BCH1:         return 1;
+        case DEC406_REJECT_BCH2:
+        case DEC406_REJECT_SYNC_PATTERN: return 2;
+        case DEC406_REJECT_UNKNOWN_MID:  return 3;
+        default:                         return 0;
+    }
 }
 
 /* Manchester integrate-and-dump on complex IQ.
@@ -508,6 +529,18 @@ static int decimate_iq(const float complex *in, size_t n_in,
 int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
                   long burst_start, uint8_t out_bits[FGB_LONG_BITS],
                   int *out_length) {
+    return fgb_iq_decode_ex(iq, n, samp_rate, burst_start, out_bits,
+                            out_length, NULL);
+}
+
+int fgb_iq_decode_ex(const float complex *iq, size_t n, int samp_rate,
+                     long burst_start, uint8_t out_bits[FGB_LONG_BITS],
+                     int *out_length, dec406_fgb_info_t *info) {
+    dec406_fgb_info_t scratch;
+    if (!info) info = &scratch;
+    *info = (dec406_fgb_info_t){ .bch2_corrected = -1,
+                                 .bch_valid = DEC406_BCH_NOT_EVALUATED,
+                                 .reject = DEC406_REJECT_NO_SYNC };
     if (!out_length) return -1;
     *out_length = 0;
     int diag = (getenv("FGB_IQ_DIAG") != NULL);
@@ -705,6 +738,7 @@ int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
     if (best_fs_score < FSYNC_THRESHOLD) {
         DIAG("[fgb_iq] burst=%d FSYNC FAIL best=%d/%d\n",
                 burst_id, best_fs_score, FSYNC_LEN);
+        info->reject = DEC406_REJECT_FRAME_SYNC;
         free(wiq); if (owned_iq) free(iq_dec);
         return -2;
     }
@@ -725,31 +759,71 @@ int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
 
     uint8_t sliced_bits[FGB_LONG_BITS];
     memcpy(sliced_bits, out_bits, sizeof(sliced_bits));
+    memcpy(info->sliced, sliced_bits, sizeof(sliced_bits));
+    info->n_sliced = FGB_LONG_BITS;
 
     int frame_length = 0;
     int bch1_fixed = 0;
     int bch2_fixed = 0;
     int final_rc = -2;
-    if (correct_frame(out_bits, &frame_length, &bch1_fixed, &bch2_fixed)) {
+    dec406_reject_t why1, why2;
+    if (correct_frame(out_bits, &frame_length, &bch1_fixed, &bch2_fixed, &why1)) {
         DIAG("[fgb_iq] burst=%d BCH OK (BCH-1 corrected %d, BCH-2 corrected %d)\n",
              burst_id, bch1_fixed, bch2_fixed);
         dump_bits(burst_id, bit0 + w0, 1, out_bits, best_soft);
         *out_length = frame_length;
         final_rc = 0;
     } else {
+        /* BCH-valid but rejected later (sync pattern, MID): keep the try for
+         * reporting only. */
+        int keep1 = (why1 == DEC406_REJECT_SYNC_PATTERN ||
+                     why1 == DEC406_REJECT_UNKNOWN_MID);
+        if (keep1) {
+            memcpy(info->corrected, out_bits, sizeof(info->corrected));
+            info->frame_length = frame_length;
+            info->bch1_corrected = bch1_fixed;
+            info->bch2_corrected = (frame_length == FGB_LONG_BITS &&
+                                    !is_orbitography(out_bits)) ? bch2_fixed : -1;
+        }
         memcpy(out_bits, sliced_bits, sizeof(sliced_bits));
         for (int i = 0; i < FGB_LONG_BITS; i++) out_bits[i] ^= 1;
-        if (correct_frame(out_bits, &frame_length, &bch1_fixed, &bch2_fixed)) {
+        if (correct_frame(out_bits, &frame_length, &bch1_fixed, &bch2_fixed, &why2)) {
             DIAG("[fgb_iq] burst=%d BCH OK (polarity, BCH-1 corrected %d, BCH-2 corrected %d)\n",
                  burst_id, bch1_fixed, bch2_fixed);
             dump_bits(burst_id, bit0 + w0, 2, out_bits, best_soft);
             *out_length = frame_length;
             final_rc = 0;
+            info->polarity_flipped = 1;
         } else {
+            int use2 = reject_depth(why2) > reject_depth(why1);
+            info->reject = use2 ? why2 : why1;
+            info->bch_valid = (info->reject == DEC406_REJECT_SYNC_PATTERN ||
+                               info->reject == DEC406_REJECT_UNKNOWN_MID) ? 1 : 0;
+            if (info->bch_valid && use2) {
+                memcpy(info->corrected, out_bits, sizeof(info->corrected));
+                info->frame_length = frame_length;
+                info->bch1_corrected = bch1_fixed;
+                info->bch2_corrected = (frame_length == FGB_LONG_BITS &&
+                                        !is_orbitography(out_bits)) ? bch2_fixed : -1;
+                info->polarity_flipped = 1;
+            } else if (!info->bch_valid) {
+                info->frame_length = 0;
+                info->bch1_corrected = 0;
+                info->bch2_corrected = -1;
+            }
             memcpy(out_bits, sliced_bits, sizeof(sliced_bits));
             DIAG("[fgb_iq] burst=%d BCH FAIL\n", burst_id);
             dump_bits(burst_id, bit0 + w0, 0, out_bits, best_soft);
         }
+    }
+    if (final_rc == 0) {
+        info->reject = DEC406_REJECT_NONE;
+        info->bch_valid = 1;
+        info->frame_length = frame_length;
+        memcpy(info->corrected, out_bits, sizeof(info->corrected));
+        info->bch1_corrected = bch1_fixed;
+        info->bch2_corrected = (frame_length == FGB_LONG_BITS &&
+                                !is_orbitography(out_bits)) ? bch2_fixed : -1;
     }
     /* Reject a BCH-valid frame whose CW end was unreliable: on the weak 1544
      * downlink this is a phantom the BCH forced into shape. -2 = "no usable
@@ -757,6 +831,7 @@ int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
     if (final_rc == 0 && cw_unreliable) {
         DIAG("[fgb_iq] burst=%d rejected: BCH OK but CW end unreliable\n", burst_id);
         final_rc = -2;
+        info->reject = DEC406_REJECT_CW_UNRELIABLE;
     }
     free(wiq);
     if (owned_iq) free(iq_dec);

@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dec406_result.h"
+
 #define FGB_LONG_BITS  144
 #define FGB_SHORT_BITS 112
 
@@ -37,5 +39,11 @@
 int fgb_iq_decode(const float complex *iq, size_t n, int samp_rate,
                   long burst_start, uint8_t out_bits[FGB_LONG_BITS],
                   int *out_length);
+
+/* Same as fgb_iq_decode(); also fills *info (NULL allowed) with the sliced
+ * bits, polarity, BCH repairs and the precise reason of a rejection. */
+int fgb_iq_decode_ex(const float complex *iq, size_t n, int samp_rate,
+                     long burst_start, uint8_t out_bits[FGB_LONG_BITS],
+                     int *out_length, dec406_fgb_info_t *info);
 
 #endif /* FGB_IQ_DEMOD_H */

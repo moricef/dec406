@@ -13,7 +13,7 @@ cp "$root/LICENSE" "$out/"
 for f in dsss_demod rrc_filter symbol_sync costas4 despread freq_acq dec406_v2g display_utils; do
     cp "$root/src/$f.c" "$out/src/"
 done
-for f in costas4 country_codes dec406 despread diag_log display_utils dsss_demod \
+for f in costas4 country_codes dec406 dec406_result despread diag_log display_utils dsss_demod \
          freq_acq rrc_filter symbol_sync; do
     cp "$root/include/$f.h" "$out/include/"
 done

@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <complex.h>
 #include "despread.h"
+#include "dec406_result.h"
 
 /* T.018 SGB receive parameters (must match the modulator). */
 #define DSSS_CHIP_RATE          38400      /* 38.4 kchips/s */
@@ -64,5 +65,18 @@ int dsss_receive_burst_ex(const float complex *ota_buffer,
                           uint8_t *output_bits,
                           float *z_score,
                           despread_prn_mode_t *prn_mode);
+
+/* Same as dsss_receive_burst_ex(); also fills *info (NULL allowed) with the
+ * status of the returned bits: validated, doubtful (5-6 repairs) or the
+ * unvalidated standard-loop fallback. */
+int dsss_receive_burst_info(const float complex *ota_buffer,
+                            size_t buffer_length,
+                            float sps,
+                            float fs,
+                            int max_doppler,
+                            uint8_t *output_bits,
+                            float *z_score,
+                            despread_prn_mode_t *prn_mode,
+                            dec406_dsss_info_t *info);
 
 #endif /* DSSS_DEMOD_H */

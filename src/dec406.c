@@ -23,6 +23,11 @@
  * Routes to appropriate decoder based on frame length
  */
 void decode_beacon(const uint8_t *bits, int length) {
+    decode_beacon_ex(bits, length, NULL);
+}
+
+void decode_beacon_ex(const uint8_t *bits, int length, dec406_result_t *out) {
+    if (out) dec406_result_init(out, DEC406_GEN_UNKNOWN, 0);
     if (!bits) {
         fprintf(stderr, "Error: NULL bits array\n");
         return;
@@ -33,12 +38,12 @@ void decode_beacon(const uint8_t *bits, int length) {
         case FRAME_1G_LONG:
             printf("Starting 1G decoding (%s frame)...\n", 
                   (length == FRAME_1G_SHORT) ? "short" : "long");
-            decode_1g(bits, length);
+            decode_1g_ex(bits, length, out);
             break;
             
         case FRAME_2G_LENGTH:
             printf("Starting 2G decoding...\n");
-            decode_2g(bits);
+            decode_2g_ex(bits, out);
             break;
             
         default:

@@ -762,7 +762,27 @@ int sgb_payload_is_zero(const uint8_t *corrected) {
     return memchr(corrected, 1, BCH_K) == NULL;
 }
 
+static const char *sgb_beacon_type_name(int type) {
+    switch (type) {
+        case 0: return "ELT";
+        case 1: return "EPIRB";
+        case 2: return "PLB";
+        case 3: return "ELT(DT)";
+        case 7: return "System Beacon";
+        default: return "Unknown";
+    }
+}
+
 void decode_2g(const uint8_t *rx_bits) {
+    decode_2g_ex(rx_bits, NULL);
+}
+
+void decode_2g_ex(const uint8_t *rx_bits, dec406_result_t *out) {
+    if (!rx_bits) {
+        if (out) dec406_result_init(out, DEC406_GEN_SGB, 0);
+        g_frame_self_test = 0;
+        return;
+    }
     uint8_t corrected[BCH_K];  // Corrected information bits
     uint8_t cw250[250];        // Full corrected codeword (202 data + 48 BCH)
     BeaconInfo info;
@@ -771,6 +791,11 @@ void decode_2g(const uint8_t *rx_bits) {
     int frame_self_test = g_frame_self_test;
     g_frame_self_test = 0;  /* consume: never leak to the next frame */
     info.frame_is_self_test = (uint8_t)frame_self_test;
+    if (out) {
+        dec406_result_init(out, DEC406_GEN_SGB, 250);
+        for (int i = 0; i < 250; i++) out->received[i] = rx_bits[i] & 1;
+        out->self_test = frame_self_test;
+    }
 
     /* Diagnostic (DSSS_DIAG): emit a marker matching the despread_bits.c
      * burst counter so the post-hoc analyzer can match a BCH outcome
@@ -793,6 +818,7 @@ void decode_2g(const uint8_t *rx_bits) {
                 DIAG("[diag] bch burst=%d status=DEGENERATE\n", diag_bch_id);
             printf("\n=== FRAME REJECTED — degenerate (all-%s) codeword ===\n",
                    ones == 0 ? "zero" : "one");
+            if (out) out->reject = DEC406_REJECT_DEGENERATE;
             return;
         }
     }
@@ -802,6 +828,10 @@ void decode_2g(const uint8_t *rx_bits) {
         if (diag_on)
             DIAG("[diag] bch burst=%d status=FAIL\n", diag_bch_id);
         printf("\n=== FRAME REJECTED — BCH uncorrectable, decode aborted ===\n");
+        if (out) {
+            out->bch_valid = 0;
+            out->reject = DEC406_REJECT_BCH;
+        }
         return;
     }
     /* A few errors in a collapsed frame can correct back to the zero word. */
@@ -809,6 +839,14 @@ void decode_2g(const uint8_t *rx_bits) {
         if (diag_on)
             DIAG("[diag] bch burst=%d status=DEGENERATE\n", diag_bch_id);
         printf("\n=== FRAME REJECTED — degenerate (all-zero) corrected codeword ===\n");
+        if (out) {
+            out->bch_valid = 1;
+            out->reject = DEC406_REJECT_DEGENERATE;
+            for (int i = 0; i < 250; i++) {
+                out->corrected[i] = cw250[i] & 1;
+                out->corrected_bits += (out->corrected[i] != out->received[i]);
+            }
+        }
         return;
     }
     if (diag_on)
@@ -847,6 +885,35 @@ void decode_2g(const uint8_t *rx_bits) {
     // 7. Generate 23 Hex ID
     compute_hex_id(corrected, &info);
     
+    if (out) {
+        int nerr = 0;
+        for (int i = 0; i < 250; i++) {
+            out->corrected[i] = cw250[i] & 1;
+            nerr += (out->corrected[i] != out->received[i]);
+        }
+        out->valid = 1;
+        out->bch_valid = 1;
+        out->reject = DEC406_REJECT_NONE;
+        out->corrected_bits = nerr;
+        out->confidence = nerr > 4 ? DEC406_CONF_DOUBTFUL : DEC406_CONF_CLEAN;
+        memcpy(out->corrected_hex, info.corrected_hex, sizeof out->corrected_hex);
+        snprintf(out->hex_id, sizeof out->hex_id, "%s", info.hex_id);
+        out->country = info.country;
+        out->country_name = get_country_name(info.country);
+        out->beacon_type = info.beacon_type;
+        out->beacon_type_name = sgb_beacon_type_name(info.beacon_type);
+        snprintf(out->identification, sizeof out->identification, "%s", info.vessel_id);
+        out->test_protocol = info.test;
+        out->has_position = info.has_position;
+        out->lat = info.lat;
+        out->lon = info.lon;
+        out->tac = info.tac;
+        out->serial = info.serial;
+        out->homing = info.homing;
+        out->rls = info.rls;
+        out->rotating_field = info.rot.id;
+    }
+
     // 8. Print decoded information
     print_beacon_info(&info);
 }

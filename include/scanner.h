@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include <pthread.h>
+#include <time.h>
 
 #define SCANNER_RING_BITS 24
 #define SCANNER_RING_SAMPLES (1u << SCANNER_RING_BITS)
@@ -31,6 +32,8 @@ typedef struct {
     long head_samples;
     double offset_hz;
     double snr_db;
+    uint64_t burst_id;
+    struct timespec received_at;  /* UTC, estimated start of the burst */
 } scanner_decode_job_t;
 
 struct scanner;
@@ -60,6 +63,7 @@ typedef struct scanner {
     double hann[SCANNER_FFT_N];
     double floor_bin[SCANNER_FFT_N];
     unsigned long overruns;
+    uint64_t bursts;              /* bursts queued for decoding */
     atomic_int running;
     pthread_mutex_t decode_lock;  /* guards every field of decode_q */
     scanner_decode_queue_t decode_q[SCANNER_DECODE_TYPES];

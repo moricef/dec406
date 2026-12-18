@@ -97,29 +97,29 @@ static void fft(float complex *x, int n) {
     }
 }
 
-typedef void (*decode_print_fn)(const uint8_t *, int);
+typedef void (*decode_print_fn)(const uint8_t *, int, dec406_result_t *);
 /* Prints header then the decoded frame without letting the other worker print
  * in between. Returns the frame text, without the header. */
 static char *capture_decode(const char *header, decode_print_fn fn,
-                            const uint8_t *bits, int n) {
+                            const uint8_t *bits, int n, dec406_result_t *res) {
     pthread_mutex_lock(&output_lock);
     fputs(header, stdout);
     fflush(stdout);
     FILE *tmp = tmpfile();
     if (!tmp) {
-        fn(bits, n);
+        fn(bits, n, res);
         pthread_mutex_unlock(&output_lock);
         return NULL;
     }
     int saved = dup(STDOUT_FILENO);
     if (saved < 0) {
         fclose(tmp);
-        fn(bits, n);
+        fn(bits, n, res);
         pthread_mutex_unlock(&output_lock);
         return NULL;
     }
     dup2(fileno(tmp), STDOUT_FILENO);
-    fn(bits, n);
+    fn(bits, n, res);
     fflush(stdout);
     dup2(saved, STDOUT_FILENO);
     close(saved);
@@ -193,6 +193,28 @@ static void decode_enqueue(scanner_t *s, scanner_decode_type_t type,
     if (!accept) free(job->samples);
 }
 
+/* Number the burst and date its start: wall clock now, minus the samples
+ * written to the ring since the burst began. */
+static void stamp_job(scanner_t *s, scanner_decode_job_t *job,
+                      uint64_t start, uint64_t wr, const struct timespec *at_wr) {
+    job->burst_id = ++s->bursts;
+    job->received_at = *at_wr;
+    double back = (double)(wr - start) / s->samp_rate;
+    long long ns = (long long)job->received_at.tv_sec * 1000000000LL
+                 + job->received_at.tv_nsec - (long long)(back * 1e9);
+    job->received_at.tv_sec = (time_t)(ns / 1000000000LL);
+    job->received_at.tv_nsec = (long)(ns % 1000000000LL);
+}
+
+static void init_reception(scanner_t *s, const scanner_decode_job_t *job,
+                           dec406_reception_t *rx) {
+    *rx = (dec406_reception_t){0};
+    rx->burst_id = job->burst_id;
+    rx->frequency_hz = s->center_hz + job->offset_hz;
+    rx->snr_db = job->snr_db;
+    rx->received_at = job->received_at;
+}
+
 static void queue_sgb(scanner_t *s, uint64_t start, uint64_t len,
                       double offset_hz, double snr_db) {
     uint64_t head = (uint64_t)(0.20 * s->samp_rate);
@@ -201,8 +223,10 @@ static void queue_sgb(scanner_t *s, uint64_t start, uint64_t len,
     uint64_t ext_start = start - head;
     uint64_t ext_len = head + len + tail;
 
+    struct timespec at_wr;
     pthread_mutex_lock(&lock);
     uint64_t wr = s->wr;
+    clock_gettime(CLOCK_REALTIME, &at_wr);
     pthread_mutex_unlock(&lock);
     if (ring_lost(ext_start, wr)) {
         DWARN("WARNING: SGB window overwritten\n");
@@ -224,6 +248,7 @@ static void queue_sgb(scanner_t *s, uint64_t start, uint64_t len,
         .offset_hz = offset_hz,
         .snr_db = snr_db,
     };
+    stamp_job(s, &job, start, wr, &at_wr);
     decode_enqueue(s, SCANNER_DECODE_SGB, &job);
 }
 
@@ -235,8 +260,13 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
     float z = 0.0f;
     float fs = (float)s->samp_rate;
     despread_prn_mode_t prn_mode = DESPREAD_PRN_NORMAL;
-    int rc = dsss_receive_burst_ex(job->samples, job->n_samples, fs / 38400.0f, fs,
-                                   0, bits, &z, &prn_mode);
+    dec406_reception_t rx;
+    init_reception(s, job, &rx);
+    int rc = dsss_receive_burst_info(job->samples, job->n_samples, fs / 38400.0f, fs,
+                                     0, bits, &z, &prn_mode, &rx.dsss);
+    dec406_result_init(&rx.result, DEC406_GEN_SGB, 0);
+    rx.result.reject = DEC406_REJECT_NO_SYNC;
+    clock_gettime(CLOCK_REALTIME, &rx.decoded_at);
 
     if (rc == 0) {
         if (getenv("DUMP_OK")) {
@@ -258,8 +288,10 @@ static void decode_sgb_window(scanner_t *s, scanner_decode_job_t *job) {
                  "  --- SGB frame decoded (z=%.1f, PRN=%s) ---\n",
                  z, despread_prn_mode_name(prn_mode));
         decode_2g_set_frame_mode(prn_mode == DESPREAD_PRN_SELF_TEST);
-        char *body = capture_decode(header, decode_beacon, bits,
-                                    DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS);
+        char *body = capture_decode(header, decode_beacon_ex, bits,
+                                    DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS,
+                                    &rx.result);
+        clock_gettime(CLOCK_REALTIME, &rx.decoded_at);
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         int is_real = (prn_mode == DESPREAD_PRN_NORMAL &&
                        body && strstr(body, "Test Protocol: Normal Operation"));
@@ -301,8 +333,10 @@ static void queue_fgb(scanner_t *s, uint64_t start, uint64_t len,
     uint64_t ext_start = start - head;
     uint64_t ext_len = head + len + tail;
 
+    struct timespec at_wr;
     pthread_mutex_lock(&lock);
     uint64_t wr = s->wr;
+    clock_gettime(CLOCK_REALTIME, &at_wr);
     pthread_mutex_unlock(&lock);
     if (ring_lost(ext_start, wr)) {
         DWARN("WARNING: FGB window overwritten\n");
@@ -324,7 +358,22 @@ static void queue_fgb(scanner_t *s, uint64_t start, uint64_t len,
         .offset_hz = offset_hz,
         .snr_db = snr_db,
     };
+    stamp_job(s, &job, start, wr, &at_wr);
     decode_enqueue(s, SCANNER_DECODE_FGB, &job);
+}
+
+/* decode_1g only sees corrected bits: restore what the demodulator sliced,
+ * in the polarity it settled on, and its BCH repair counts. */
+static void fgb_fill_repairs(dec406_reception_t *rx) {
+    dec406_result_t *r = &rx->result;
+    int n = 0;
+    for (int i = 0; i < r->n_bits; i++) {
+        r->received[i] = (rx->fgb.sliced[i] ^ rx->fgb.polarity_flipped) & 1;
+        n += (r->received[i] != r->corrected[i]);
+    }
+    r->corrected_bits = n;
+    r->bch1_corrected = rx->fgb.bch1_corrected;
+    r->bch2_corrected = rx->fgb.bch2_corrected;
 }
 
 static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
@@ -332,11 +381,35 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
 
     uint8_t bits[FGB_LONG_BITS];
     int frame_length = 0;
-    int rc = fgb_iq_decode(job->samples, job->n_samples, s->samp_rate,
-                           job->head_samples, bits, &frame_length);
+    dec406_reception_t rx;
+    init_reception(s, job, &rx);
+    int rc = fgb_iq_decode_ex(job->samples, job->n_samples, s->samp_rate,
+                              job->head_samples, bits, &frame_length, &rx.fgb);
+    dec406_result_init(&rx.result, DEC406_GEN_FGB, 0);
+    rx.result.reject = rx.fgb.reject;
+    rx.result.bch_valid = rx.fgb.bch_valid;
+    rx.result.n_received = rx.fgb.n_sliced;
+    memcpy(rx.result.received, rx.fgb.sliced, (size_t)rx.fgb.n_sliced);
+    if (rx.fgb.bch_valid == 1 && rx.fgb.frame_length) {
+        /* also when rejected afterwards (carrier end unreliable) */
+        rx.result.n_bits = rx.fgb.frame_length;
+        memcpy(rx.result.corrected, rx.fgb.corrected, FGB_LONG_BITS);
+        fgb_fill_repairs(&rx);
+        for (int k = 0; k < rx.result.n_bits / 4; k++) {
+            int nib = 0;
+            for (int b = 0; b < 4; b++)
+                nib = (nib << 1) | (rx.result.corrected[4 * k + b] & 1);
+            rx.result.corrected_hex[k] = "0123456789ABCDEF"[nib];
+        }
+        rx.result.corrected_hex[rx.result.n_bits / 4] = '\0';
+    }
+    clock_gettime(CLOCK_REALTIME, &rx.decoded_at);
 
     if (rc == 0) {
-        char *body = capture_decode("", decode_1g, bits, frame_length);
+        char *body = capture_decode("", decode_1g_ex, bits, frame_length,
+                                    &rx.result);
+        fgb_fill_repairs(&rx);
+        clock_gettime(CLOCK_REALTIME, &rx.decoded_at);
         double freq_mhz = (s->center_hz + job->offset_hz) / 1e6;
         int is_orb = (body && strstr(body, "Identification: Orbitography"));
         pthread_mutex_lock(&alert_lock);

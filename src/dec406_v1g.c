@@ -78,6 +78,10 @@ typedef struct {
     uint8_t lon_offset_min;  // Longitude offset min (0-15)
     uint8_t lon_offset_sec;  // Longitude offset sec (0-56 in 4-second resolution)
     uint8_t protocol_bits;
+    uint8_t bch1_failed;
+    uint8_t bch2_failed;
+    uint8_t id_not_available;  // identification all zero (set before any suffix)
+    uint8_t position_invalid;  // decoded coordinates failed validation
 } BeaconInfo1G;
 
 // Forward declarations for all decode functions
@@ -284,6 +288,7 @@ static void decode_elt_dt_location(const char *s, BeaconInfo1G *info) {
     if (!validate_coordinates(info->lat, info->lon)) {
         printf("Warning: Invalid ELT-DT coordinates (%.5f, %.5f)\n", 
                info->lat, info->lon);
+        info->position_invalid = 1;
         info->lat = 0.0;
         info->lon = 0.0;
     }
@@ -409,6 +414,7 @@ static void decode_standard_location(const char *s, BeaconInfo1G *info, int fram
     if (!validate_coordinates(info->lat, info->lon)) {
         printf("Warning: Invalid Standard Location coordinates (%.5f, %.5f)\n", 
                info->lat, info->lon);
+        info->position_invalid = 1;
         info->lat = 0.0;
         info->lon = 0.0;
         info->has_position = 0;
@@ -480,6 +486,7 @@ static void decode_user_location(const char *s, BeaconInfo1G *info, int frame_le
     if (info->has_position && !validate_coordinates(info->lat, info->lon)) {
         printf("Warning: Invalid User-Location coordinates (%.5f, %.5f)\n", 
                info->lat, info->lon);
+        info->position_invalid = 1;
         info->lat = 0.0;
         info->lon = 0.0;
         info->has_position = 0;
@@ -706,6 +713,7 @@ static void decode_national_location(const char *s, BeaconInfo1G *info, int fram
     // Validate final coordinates
     if (!validate_coordinates(info->lat, info->lon)) {
         printf("Warning: Invalid National Location coordinates (%.5f, %.5f)\n", info->lat, info->lon);
+        info->position_invalid = 1;
         info->lat = 0.0;
         info->lon = 0.0;
     }
@@ -915,6 +923,9 @@ static void decode_1g_frame(const char *frame, int frame_length, BeaconInfo1G *i
         }
     }
 
+    info->bch1_failed = (uint8_t)(bch1_failed != 0);
+    info->bch2_failed = (uint8_t)(bch2_failed != 0);
+
     // Display BCH status
     if (bch1_failed || bch2_failed) {
         info->bch_error = 1;
@@ -1009,6 +1020,7 @@ static void decode_1g_frame(const char *frame, int frame_length, BeaconInfo1G *i
             decode_aircraft_address(frame, info);
         } else {
             strcpy(info->vessel_id, "ID-NOT-AVAIL");
+            info->id_not_available = 1;
         }
     }
     
@@ -1087,6 +1099,14 @@ switch (info->protocol) {
 // Interface function
 // ===================================================
 void decode_1g(const uint8_t *bits, int length) {
+    decode_1g_ex(bits, length, NULL);
+}
+
+void decode_1g_ex(const uint8_t *bits, int length, dec406_result_t *out) {
+    if (out)
+        dec406_result_init(out, DEC406_GEN_FGB,
+                           (length == SHORT_FRAME_BITS || length == LONG_FRAME_BITS)
+                           ? length : 0);
     if (length != SHORT_FRAME_BITS && length != LONG_FRAME_BITS) {
         DERR("ERROR: Invalid frame length: %d bits (expected %d or %d)\n",
              length, SHORT_FRAME_BITS, LONG_FRAME_BITS);
@@ -1094,6 +1114,7 @@ void decode_1g(const uint8_t *bits, int length) {
     }
 
     if (!bits) {
+        if (out) out->n_received = 0;
         DERR("ERROR: NULL bits array\n");
         return;
     }
@@ -1115,6 +1136,23 @@ void decode_1g(const uint8_t *bits, int length) {
 
     BeaconInfo1G info;
     decode_1g_frame(frame_str, length, &info);
+
+    int is_orbitography = (frame_str[25] == '1' && get_bits(frame_str, 36, 3) == 0);
+    if (out) {
+        for (int i = 0; i < length; i++)
+            out->received[i] = out->corrected[i] = bits[i] & 1;
+        for (int k = 0; k < length / 4; k++) {
+            int nib = 0;
+            for (int b = 0; b < 4; b++) nib = (nib << 1) | (bits[4 * k + b] & 1);
+            out->corrected_hex[k] = "0123456789ABCDEF"[nib];
+        }
+        out->corrected_hex[length / 4] = '\0';
+        if (length == LONG_FRAME_BITS && get_bits(frame_str, 36, 3) != 0)
+            out->bch2_corrected = 0;
+        out->bch_valid = !info.bch_error;
+        if (info.bch_error)
+            out->reject = info.bch1_failed ? DEC406_REJECT_BCH1 : DEC406_REJECT_BCH2;
+    }
 
     /* Diagnostic dump (FGB_DIAG): one row per frame produced by the
      * slicer. Comparison target: differentiate BCH-OK from BCH-FAIL
@@ -1192,11 +1230,39 @@ void decode_1g(const uint8_t *bits, int length) {
             protocol_name = "Unknown Protocol";
     }
     
+    if (out) {
+        out->valid = 1;
+        out->reject = DEC406_REJECT_NONE;
+        snprintf(out->hex_id, sizeof out->hex_id, "%s", info.hex_id);
+        out->country = info.country_code;
+        out->country_name = get_country_name(info.country_code);
+        out->protocol = info.protocol_bits;
+        out->protocol_name = protocol_name;
+        snprintf(out->identification, sizeof out->identification, "%s", info.vessel_id);
+        out->self_test = info.is_test_message;
+        /* User protocols: 3-bit code 111 (bits 37-39). Location protocols
+         * (long frames): 4-bit codes 14 standard test, 15 national test. */
+        out->test_protocol = (frame_str[25] == '1')
+            ? (get_bits(frame_str, 36, 3) == 7)
+            : (length == LONG_FRAME_BITS && get_bits(frame_str, 36, 4) >= 14);
+        out->orbitography = is_orbitography;
+        out->id_not_available = info.id_not_available;
+        out->has_position = info.has_position && !info.position_invalid &&
+                            !info.position_default &&
+                            validate_coordinates(info.lat, info.lon) &&
+                            validate_coordinates(info.base_lat, info.base_lon);
+        out->position_default = info.position_default;
+        out->lat = info.lat;
+        out->lon = info.lon;
+        out->base_lat = info.base_lat;
+        out->base_lon = info.base_lon;
+    }
+
     printf("\nProtocol: %d (%s)", info.protocol_bits, protocol_name);
     printf("\nCountry: %u (%s)", info.country_code, get_country_name(info.country_code));
     printf("\nHex ID: %s", info.hex_id);
     printf("\nIdentification: %s", info.vessel_id);
-    if (frame_str[25] == '1' && get_bits(frame_str, 36, 3) == 0)
+    if (is_orbitography)
         print_orbitography_details(frame_str, length, info.hex_id);
     if (info.is_test_message)
       printf("\nTest Protocol: Active");
