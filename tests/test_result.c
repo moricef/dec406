@@ -64,7 +64,7 @@ int main(void) {
     check_int("generation", r.generation, DEC406_GEN_FGB);
     check_str("hex_id", r.hex_id, "9C821A7492EA500");
     check_int("country", r.country, 228);
-    check_int("protocol", r.protocol, 1);
+    check_int("protocol (user code 000)", r.protocol, 0);
     check_int("orbitography", r.orbitography, 1);
     check_int("self_test", r.self_test, 1);
     check_int("test_protocol", r.test_protocol, 0);
@@ -108,16 +108,39 @@ int main(void) {
     check_int("valid", r.valid, 1);
     check_int("has_position", r.has_position, 0);
 
-    fprintf(stderr, "FGB ELT-DT composite position\n");
+    fprintf(stderr, "FGB standard location: PDF-1 base and composite kept apart\n");
     decode_fgb("FFFE2F8E3200000030004524F6B5840108C0", -1, &r);
     check_int("has_position", r.has_position, 1);
+    check_near("base_lat", r.base_lat, 48.0);
+    check_near("base_lon", r.base_lon, 2.0);
     check_near("lat", r.lat, 48.016667);
     check_near("lon", r.lon, 1.983333);
 
-    fprintf(stderr, "FGB short frame, user code 011 followed by a 1\n");
+    fprintf(stderr, "FGB short frames: 3-bit user code whatever bit 40\n");
+    decode_fgb("FFFE2F4E3600000040002C72E3C0", -1, &r);
+    check_int("011/0 protocol", r.protocol, 3);
+    check_int("011/0 test_protocol", r.test_protocol, 0);
     decode_fgb("FFFE2F4E3700000040002AF1BEC0", -1, &r);
-    check_int("n_bits", r.n_bits, 112);
-    check_int("test_protocol", r.test_protocol, 0);
+    check_int("011/1 n_bits", r.n_bits, 112);
+    check_int("011/1 protocol", r.protocol, 3);
+    check_int("011/1 test_protocol", r.test_protocol, 0);
+    decode_fgb("FFFE2F4E3E00000040002DDD1940", -1, &r);
+    check_int("111/0 protocol", r.protocol, 7);
+    check_int("111/0 test_protocol", r.test_protocol, 1);
+    check_str("111/0 identification", r.identification, "Test User");
+    decode_fgb("FFFE2F4E3F00000040002B5E4440", -1, &r);
+    check_int("111/1 protocol", r.protocol, 7);
+    check_int("111/1 test_protocol", r.test_protocol, 1);
+    check_str("111/1 identification", r.identification, "Test User");
+
+    fprintf(stderr, "FGB standard location: invalid base not rescued by the offset\n");
+    decode_fgb("FFFE2F8E320000005A40331A4FB448000FE1", -1, &r);
+    check_int("has_position", r.has_position, 0);
+
+    fprintf(stderr, "FGB RLS with out-of-range coordinates\n");
+    decode_fgb("FFFE2F8E3D0000005FCFFC154F0040000B04", -1, &r);
+    check_int("valid", r.valid, 1);
+    check_int("has_position", r.has_position, 0);
 
     fprintf(stderr, "Result reset on a call that decodes nothing\n");
     {
@@ -135,16 +158,13 @@ int main(void) {
         decode_beacon_ex(NULL, 144, &r);
         check_int("NULL bits: valid", r.valid, 0);
         check_int("NULL bits: n_received", r.n_received, 0);
+        decode_1g_ex(NULL, 144, &r);
+        check_int("decode_1g_ex NULL: n_received", r.n_received, 0);
         decode_beacon_ex(bits, 144, &r);
         decode_2g_ex(NULL, &r);
         check_int("decode_2g_ex NULL: valid", r.valid, 0);
         check_str("decode_2g_ex NULL: hex_id", r.hex_id, "");
     }
-
-    fprintf(stderr, "FGB RLS with out-of-range coordinates\n");
-    decode_fgb("FFFE2F8E3D0000005FCFFC154F0040000B04", -1, &r);
-    check_int("valid", r.valid, 1);
-    check_int("has_position", r.has_position, 0);
 
     fprintf(stderr, "FGB rejections\n");
     decode_fgb("FFFED0CE2E0004900001309197C020000582", 50, &r);

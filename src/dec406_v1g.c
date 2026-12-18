@@ -218,6 +218,13 @@ static int validate_coordinates(double lat, double lon) {
     return (lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0);
 }
 
+/* A position is usable only if both the PDF-1 base and the composite
+ * position are in range: an offset must not rescue an invalid base. */
+static int position_in_range(const BeaconInfo1G *info) {
+    return validate_coordinates(info->lat, info->lon) &&
+           validate_coordinates(info->base_lat, info->base_lon);
+}
+
 static int is_frame_sync_test(const char *frame) {
     return get_bits(frame, 15, 9) == 0b011010000;
 }
@@ -285,7 +292,7 @@ static void decode_elt_dt_location(const char *s, BeaconInfo1G *info) {
     }
     
     // Validate final coordinates
-    if (!validate_coordinates(info->lat, info->lon)) {
+    if (!position_in_range(info)) {
         printf("Warning: Invalid ELT-DT coordinates (%.5f, %.5f)\n", 
                info->lat, info->lon);
         info->position_invalid = 1;
@@ -299,8 +306,7 @@ static void decode_elt_dt_location(const char *s, BeaconInfo1G *info) {
 // Standard Location Protocol decoder (A3.3.5)
 // ===================================================
 static void decode_standard_location(const char *s, BeaconInfo1G *info, int frame_length) {
-    // Store the protocol type
-    info->protocol = PROTOCOL_STANDARD_LOCATION;
+    // info->protocol is set by the caller (standard location or ship security)
     info->has_position = 1;
 
     // Decode identification data (bits 41-64)
@@ -411,7 +417,7 @@ static void decode_standard_location(const char *s, BeaconInfo1G *info, int fram
     }
     
     // Validate final coordinates
-    if (!validate_coordinates(info->lat, info->lon)) {
+    if (!position_in_range(info)) {
         printf("Warning: Invalid Standard Location coordinates (%.5f, %.5f)\n", 
                info->lat, info->lon);
         info->position_invalid = 1;
@@ -483,7 +489,7 @@ static void decode_user_location(const char *s, BeaconInfo1G *info, int frame_le
     }
     
     // Validate final coordinates
-    if (info->has_position && !validate_coordinates(info->lat, info->lon)) {
+    if (info->has_position && !position_in_range(info)) {
         printf("Warning: Invalid User-Location coordinates (%.5f, %.5f)\n", 
                info->lat, info->lon);
         info->position_invalid = 1;
@@ -711,7 +717,7 @@ static void decode_national_location(const char *s, BeaconInfo1G *info, int fram
     }
     
     // Validate final coordinates
-    if (!validate_coordinates(info->lat, info->lon)) {
+    if (!position_in_range(info)) {
         printf("Warning: Invalid National Location coordinates (%.5f, %.5f)\n", info->lat, info->lon);
         info->position_invalid = 1;
         info->lat = 0.0;
@@ -949,7 +955,10 @@ static void decode_1g_frame(const char *frame, int frame_length, BeaconInfo1G *i
     info->is_test_message = is_frame_sync_test(frame);
     
     // Decode protocol code (bits 37-40, positions 36-39 in 0-indexed)
-    int protocol_bits = get_bits(frame, 36, 4);
+    /* User and user-location protocols (P=1) carry a 3-bit code in bits
+     * 37-39; location protocols (P=0, long frames) a 4-bit code in 37-40. */
+    int protocol_bits = (frame[25] == '1') ? (int)get_bits(frame, 36, 3)
+                                            : (int)get_bits(frame, 36, 4);
     info->protocol_bits = protocol_bits;
     
     // Protocol mapping based on T.001
@@ -962,7 +971,7 @@ static void decode_1g_frame(const char *frame, int frame_length, BeaconInfo1G *i
             info->protocol = PROTOCOL_UNKNOWN;
         } else {
             // 3 bits Codes  (37-39) for User Protocols
-            switch (protocol_bits & 0x7) {  // Take only 3 bits
+            switch (protocol_bits) {  // user protocol code, bits 37-39
                 case 0: info->protocol = PROTOCOL_USER_PROTOCOL; break;  // Orbitography
                 case 1: info->protocol = PROTOCOL_USER_PROTOCOL; break;  // ELT Aviation
                 case 2: info->protocol = PROTOCOL_USER_PROTOCOL; break;  // EPIRB Maritime
@@ -1028,25 +1037,27 @@ static void decode_1g_frame(const char *frame, int frame_length, BeaconInfo1G *i
 switch (info->protocol) {
     case PROTOCOL_STANDARD_LOCATION:
         decode_standard_location(frame, info, frame_length);
-        info->base_lat = info->lat;
-        info->base_lon = info->lon;
-        info->has_position = 1;
+        info->has_position = !info->position_invalid;
         break;
         
     case PROTOCOL_NATIONAL_LOCATION:
         decode_national_location(frame, info, frame_length);
-        info->has_position = 1;
+        info->has_position = !info->position_invalid;
         break;
         
     case PROTOCOL_EMERGENCY_ELT:
         decode_elt_dt_location(frame, info);
-        info->has_position = 1;
+        info->has_position = !info->position_invalid;
         break;
         
     case PROTOCOL_RLS_LOCATION:
         decode_rls_location(frame, info, frame_length);
-        if (!info->position_default)
-            info->has_position = 1;
+        if (!info->position_default && !position_in_range(info)) {
+            printf("Warning: Invalid RLS Location coordinates (%.5f, %.5f)\n",
+                   info->lat, info->lon);
+            info->position_invalid = 1;
+        }
+        info->has_position = !info->position_default && !info->position_invalid;
         break;
         
     case PROTOCOL_USER_PROTOCOL:
@@ -1068,6 +1079,8 @@ switch (info->protocol) {
         } else {
             // User Test Protocol (short frame case 7)
             decode_test_beacon_data(frame, info);
+            if (!info->vessel_id[0])
+                strcpy(info->vessel_id, "Test User");
         }
         info->has_position = 0;
         break;
@@ -1075,9 +1088,7 @@ switch (info->protocol) {
     case PROTOCOL_SHIP_SECURITY:
         // Ship Security Protocol (protocol 12) - decode as standard location with security flag
         decode_standard_location(frame, info, frame_length);
-        info->base_lat = info->lat;
-        info->base_lon = info->lon;
-        info->has_position = 1;
+        info->has_position = !info->position_invalid;
         // Override vessel_id to indicate security beacon
         strcat(info->vessel_id, " [SECURITY]");
         break;
@@ -1281,6 +1292,22 @@ void decode_1g_ex(const uint8_t *bits, int length, dec406_result_t *out) {
       printf("\nLocation freshness: %s",
              info.location_freshness == 1 ? "<=2 seconds" :
              info.location_freshness == 2 ? ">2s <=60s" : ">60s");
+      printf("\nLatitude offset: %c%d min %d sec",
+             (info.lat_offset_sign > 0) ? '+' : '-',
+             info.lat_offset_min, info.lat_offset_sec);
+      printf("\nLongitude offset: %c%d min %d sec",
+             (info.lon_offset_sign > 0) ? '+' : '-',
+             info.lon_offset_min, info.lon_offset_sec);
+      printf("\nComposite position: %.5f %c, %.5f %c",
+             fabs(info.lat), (info.lat >= 0) ? 'N' : 'S',
+             fabs(info.lon), (info.lon >= 0) ? 'E' : 'W');
+    }
+    // Display offsets for Standard Location and Ship Security (long frame only)
+    else if ((info.protocol == PROTOCOL_STANDARD_LOCATION ||
+              info.protocol == PROTOCOL_SHIP_SECURITY) &&
+             length == LONG_FRAME_BITS &&
+             (info.lat_offset_min != 0 || info.lat_offset_sec != 0 ||
+              info.lon_offset_min != 0 || info.lon_offset_sec != 0)) {
       printf("\nLatitude offset: %c%d min %d sec",
              (info.lat_offset_sign > 0) ? '+' : '-',
              info.lat_offset_min, info.lat_offset_sec);
