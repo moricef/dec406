@@ -10,6 +10,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -23,21 +24,38 @@ import (
 	"time"
 )
 
+const maxLine = 64 * 1024 // dec406 events are a few kB at most
+
+// readLines ingests one event per line. A line longer than maxLine is
+// skipped up to its newline instead of stopping the input.
 func readLines(r io.Reader, store *Store, source string) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for sc.Scan() {
-		if len(sc.Bytes()) == 0 {
+	br := bufio.NewReaderSize(r, maxLine)
+	for {
+		line, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = br.ReadSlice('\n')
+			}
+			log.Printf("%s: line longer than %d bytes ignored", source, maxLine)
+			if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+				break
+			}
 			continue
 		}
-		if _, err := store.Ingest(sc.Bytes()); err != nil {
-			log.Printf("%s: line ignored: %v", source, err)
+		line = bytes.TrimRight(line, "\r\n")
+		if len(line) > 0 {
+			if _, ierr := store.Ingest(line); ierr != nil {
+				log.Printf("%s: line ignored: %v", source, ierr)
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				log.Printf("%s: %v", source, err)
+			}
+			break
 		}
 	}
-	if err := sc.Err(); err != nil {
-		log.Printf("%s: %v", source, err)
-	}
-	log.Printf("%s: end of input", source)
+	log.Printf("%s: end of input, no more events from it", source)
 }
 
 func listenUDP(addr string, store *Store) error {

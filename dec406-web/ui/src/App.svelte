@@ -54,8 +54,8 @@
   }
 
   onMount(() => {
-    getJSON(`api/v1/events?limit=${MAX_EVENTS}`)
-      .then((list) => (events = list.filter(isReception).sort(byReception)))
+    getJSON(`api/v1/events?event=frame,rejected&limit=${MAX_EVENTS}`)
+      .then((list) => (events = list.sort(byReception)))
       .catch(console.error)
     refreshTables()
 

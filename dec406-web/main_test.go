@@ -303,3 +303,40 @@ func TestMemoryDatabase(t *testing.T) {
 		t.Fatalf("in-memory stations: %+v", st)
 	}
 }
+
+func TestOversizeLineDoesNotStopInput(t *testing.T) {
+	s, _ := newTestStore(t)
+	big := event(t, 0, map[string]any{"session_id": "big", "sequence": 1,
+		"filler": strings.Repeat("x", 2_000_000)})
+	ok := event(t, 0, map[string]any{"session_id": "after", "sequence": 1})
+	in := strings.NewReader(string(big) + "\n" + string(ok) + "\n")
+	readLines(in, s, "test")
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM events WHERE session = 'after'`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("event after an oversize line: %d stored", n)
+	}
+}
+
+func TestOutOfRangePositionNotServed(t *testing.T) {
+	s, b := newTestStore(t)
+	s.Ingest(event(t, 2, map[string]any{"session_id": "p", "sequence": 1,
+		"hex_id": "BADPOS", "position": map[string]any{"lat": 999, "lon": -500}}))
+	var beacons []beacon
+	getJSON(t, (&API{store: s, broker: b}).Routes(), "/api/v1/beacons", &beacons)
+	if len(beacons) != 1 || beacons[0].Lat != nil || beacons[0].Lon != nil {
+		t.Fatalf("out-of-range position served: %+v", beacons)
+	}
+}
+
+func TestEventFilterSeveralKinds(t *testing.T) {
+	s, b := newTestStore(t)
+	for _, l := range fixture(t) {
+		s.Ingest(l)
+	}
+	var ev []map[string]any
+	getJSON(t, (&API{store: s, broker: b}).Routes(), "/api/v1/events?event=frame,rejected", &ev)
+	if len(ev) != 3 {
+		t.Fatalf("frame,rejected: %d events", len(ev))
+	}
+}

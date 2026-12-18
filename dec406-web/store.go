@@ -14,22 +14,22 @@ import (
 // Event is one line of the dec406 JSON Lines stream (schema_version 1),
 // kept whole in Raw; the other fields are the ones the API filters on.
 type Event struct {
-	ID             int64           `json:"id"`
-	SchemaVersion  int             `json:"schema_version"`
-	Event          string          `json:"event"`
-	StationID      *string         `json:"station_id"`
-	SessionID      string          `json:"session_id"`
-	Sequence       int64           `json:"sequence"`
-	ReceivedAt     *string         `json:"received_at"`
-	Time           *string         `json:"time"`
-	Generation     *string         `json:"generation"`
-	HexID          *string         `json:"hex_id"`
-	Valid          *bool           `json:"valid"`
-	Reject         *string         `json:"reject"`
-	AlertExclusion *string         `json:"alert_exclusion"`
-	FrequencyHz    *float64        `json:"frequency_hz"`
-	SnrDb          *float64        `json:"snr_db"`
-	CountryName    *string         `json:"country_name"`
+	ID             int64    `json:"id"`
+	SchemaVersion  int      `json:"schema_version"`
+	Event          string   `json:"event"`
+	StationID      *string  `json:"station_id"`
+	SessionID      string   `json:"session_id"`
+	Sequence       int64    `json:"sequence"`
+	ReceivedAt     *string  `json:"received_at"`
+	Time           *string  `json:"time"`
+	Generation     *string  `json:"generation"`
+	HexID          *string  `json:"hex_id"`
+	Valid          *bool    `json:"valid"`
+	Reject         *string  `json:"reject"`
+	AlertExclusion *string  `json:"alert_exclusion"`
+	FrequencyHz    *float64 `json:"frequency_hz"`
+	SnrDb          *float64 `json:"snr_db"`
+	CountryName    *string  `json:"country_name"`
 	Position       *struct {
 		Lat float64 `json:"lat"`
 		Lon float64 `json:"lon"`
@@ -137,8 +137,8 @@ func (s *Store) Ingest(line []byte) (*Event, error) {
 		return nil, err
 	}
 	var lat, lon *float64
-	if e.Position != nil {
-		lat, lon = &e.Position.Lat, &e.Position.Lon
+	if p := e.Position; p != nil && p.Lat >= -90 && p.Lat <= 90 && p.Lon >= -180 && p.Lon <= 180 {
+		lat, lon = &p.Lat, &p.Lon
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

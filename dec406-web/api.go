@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -84,9 +85,13 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 		q += ` AND station = ?`
 		args = append(args, st)
 	}
+	// event=frame or event=frame,rejected
 	if ev := r.URL.Query().Get("event"); ev != "" {
-		q += ` AND event = ?`
-		args = append(args, ev)
+		kinds := strings.Split(ev, ",")
+		q += ` AND event IN (?` + strings.Repeat(`,?`, len(kinds)-1) + `)`
+		for _, k := range kinds {
+			args = append(args, k)
+		}
 	}
 	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, intParam(r, "limit", 100, 1000))

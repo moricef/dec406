@@ -84,10 +84,12 @@
   $effect(() => {
     if (!layer) return
     layer.clearLayers()
-    const placed = beacons.filter((b) => b.lat != null && b.lon != null)
+    const placed = beacons.filter((b) => b.lat != null && b.lon != null &&
+      Math.abs(b.lat) <= 90 && Math.abs(b.lon) <= 180)
     for (const g of groups(placed)) {
       const c = colours[rankOf(g[0])]
-      const tip = g.length > 1 ? `${g.length} balises` : g[0].hex_id
+      // a text node: a string would be inserted as HTML by Leaflet
+      const tip = document.createTextNode(g.length > 1 ? `${g.length} balises` : g[0].hex_id)
       L.circleMarker([g[0].lat, g[0].lon], {
         radius: g.length > 1 ? 11 : 8, color: c, fillColor: c, fillOpacity: 0.7, weight: 2,
       }).bindPopup(popup(g), { maxHeight: 320 }).bindTooltip(tip).addTo(layer)
