@@ -175,6 +175,22 @@ spectrogramme de puissance, les classe par largeur de bande
 décodeur adapté. Sur RTL-SDR, il réinitialise le périphérique USB au démarrage,
 puis capture en continu via l'API asynchrone de librtlsdr.
 
+### Sortie JSON pour d'autres applications
+
+```bash
+./build/dec406_scan 406.0M 406.1M --json receptions.jsonl --station F4MLV-01
+./build/dec406_scan 406.0M 406.1M --json - | python3 mon_appli.py
+```
+
+`--json` écrit un événement JSON par ligne (JSON Lines), dans un fichier
+ouvert en ajout ou, avec `-`, sur la sortie standard ; le texte habituel
+passe alors sur la sortie d'erreur. Chaque salve décodée donne un événement
+`frame` (trame acceptée) ou `rejected` (avec son motif), le scanner émet un
+`status` toutes les 15 s et un `error` si le récepteur s'arrête. Les champs
+sont décrits par `docs/json_events.schema.json`. Un lecteur lent ou arrêté ne
+bloque jamais le décodage : les événements en trop sont comptés dans
+`json_drops` et le champ `sequence` permet de repérer ceux qui manquent.
+
 Définir `RTL_DIAG=1` pour journaliser le débit RTL effectif toutes les quelques
 secondes :
 

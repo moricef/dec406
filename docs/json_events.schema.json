@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/moricef/dec406/docs/json_events.schema.json",
+  "title": "dec406 JSON Lines events",
+  "description": "One object per line, written by dec406_scan --json. schema_version 1.",
+  "type": "object",
+  "required": ["schema_version", "event", "decoder_version", "station_id", "session_id", "sequence"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event": { "enum": ["frame", "rejected", "status", "error"] },
+    "decoder_version": { "type": "string" },
+    "station_id": { "type": ["string", "null"] },
+    "session_id": { "type": "string", "description": "Changes at every start of the scanner." },
+    "sequence": { "type": "integer", "minimum": 1, "description": "Increments by one per event; a gap means dropped events." }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/reception" },
+    { "$ref": "#/$defs/status" },
+    { "$ref": "#/$defs/error" }
+  ],
+  "$defs": {
+    "time": { "type": ["string", "null"], "description": "UTC, ISO 8601 with milliseconds." },
+    "reception": {
+      "properties": {
+        "event": { "enum": ["frame", "rejected"] },
+        "source": { "const": "radio" },
+        "burst_id": { "type": "integer" },
+        "received_at": { "$ref": "#/$defs/time", "description": "Estimated start of the burst." },
+        "decoded_at": { "$ref": "#/$defs/time" },
+        "frequency_hz": { "type": ["number", "null"] },
+        "snr_db": { "type": ["number", "null"] },
+        "generation": { "enum": ["FGB", "SGB", null] },
+        "valid": { "type": "boolean", "description": "true only for event frame: accepted by the decoder." },
+        "reject": { "enum": [null, "no_sync", "frame_sync", "bch1", "bch2", "sync_pattern", "unknown_mid", "cw_unreliable", "bch", "degenerate", "not_evaluated"] },
+        "bch_valid": { "type": ["boolean", "null"], "description": "null when the BCH was not evaluated." },
+        "n_bits": { "type": "integer", "description": "112, 144 or 250; 0 when the length is unknown." },
+        "received_hex": { "type": ["string", "null"], "description": "Bits as sliced. SGB in the 63-digit T.018 form." },
+        "corrected_hex": { "type": ["string", "null"] },
+        "bch": {
+          "type": "object",
+          "properties": {
+            "corrected_bits": { "type": "integer" },
+            "bch1_corrected": { "type": "integer" },
+            "bch2_corrected": { "type": ["integer", "null"] },
+            "confidence": { "enum": ["clean", "doubtful"], "description": "doubtful: SGB accepted with 5 or 6 repairs." }
+          }
+        },
+        "hex_id": { "type": "string", "description": "FGB 15 hex, SGB 23 hex. Frame events only." },
+        "country": { "type": "integer" },
+        "country_name": { "type": ["string", "null"] },
+        "protocol": { "type": "integer", "description": "FGB: 3-bit user code or 4-bit location code." },
+        "protocol_name": { "type": ["string", "null"] },
+        "beacon_type": { "type": "integer" },
+        "beacon_type_name": { "type": ["string", "null"] },
+        "tac": { "type": "integer" },
+        "serial": { "type": "integer" },
+        "homing": { "type": "boolean" },
+        "rls": { "type": "boolean" },
+        "rotating_field": { "type": "integer" },
+        "identification": { "type": "string" },
+        "self_test": { "type": "boolean" },
+        "test_protocol": { "type": "boolean" },
+        "orbitography": { "type": "boolean" },
+        "id_not_available": { "type": "boolean" },
+        "position": {
+          "type": ["object", "null"],
+          "properties": {
+            "lat": { "type": "number" },
+            "lon": { "type": "number" },
+            "base_lat": { "type": "number" },
+            "base_lon": { "type": "number" }
+          }
+        },
+        "position_default": { "type": "boolean" },
+        "frame_sync": {
+          "type": "object",
+          "properties": {
+            "bits": { "type": "integer" },
+            "dist_normal": { "type": "integer" },
+            "dist_self_test": { "type": "integer" }
+          }
+        },
+        "demodulation": { "type": "object" },
+        "alert_exclusion": {
+          "type": ["string", "null"],
+          "description": "Why a frame does not raise a distress alert, or eligible. null for rejected events."
+        }
+      },
+      "required": ["burst_id", "received_at", "generation", "valid", "bch_valid", "n_bits"]
+    },
+    "status": {
+      "properties": {
+        "event": { "const": "status" },
+        "time": { "$ref": "#/$defs/time" },
+        "uptime_s": { "type": "number" },
+        "receiver": { "type": ["string", "null"] },
+        "bursts": { "type": "integer" },
+        "ring_overruns": { "type": "integer" },
+        "fgb_drops": { "type": "integer" },
+        "sgb_drops": { "type": "integer" },
+        "json_drops": { "type": "integer" },
+        "noise_floor": { "type": ["number", "null"] }
+      },
+      "required": ["time", "uptime_s", "bursts", "ring_overruns", "fgb_drops", "sgb_drops", "json_drops"]
+    },
+    "error": {
+      "properties": {
+        "event": { "const": "error" },
+        "time": { "$ref": "#/$defs/time" },
+        "message": { "type": "string" }
+      },
+      "required": ["time", "message"]
+    }
+  }
+}

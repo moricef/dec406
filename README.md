@@ -174,6 +174,22 @@ bursts are SGB), and runs the appropriate decoder. On RTL-SDR it resets the
 USB device at startup, then captures continuously through the asynchronous
 librtlsdr API.
 
+### JSON output for other applications
+
+```bash
+./build/dec406_scan 406.0M 406.1M --json receptions.jsonl --station F4MLV-01
+./build/dec406_scan 406.0M 406.1M --json - | python3 my_app.py
+```
+
+`--json` writes one JSON event per line (JSON Lines), to a file opened in
+append mode or, with `-`, to standard output; the usual text then goes to
+standard error. Every decoded burst gives a `frame` event (accepted frame) or
+a `rejected` event (with its reason), the scanner emits a `status` event every
+15 s and an `error` event if the receiver stops. The fields are described in
+`docs/json_events.schema.json`. A slow or stopped reader never blocks
+decoding: surplus events are counted in `json_drops`, and the `sequence` field
+shows which ones are missing.
+
 Set `RTL_DIAG=1` to log effective RTL throughput every few seconds:
 
 ```bash
