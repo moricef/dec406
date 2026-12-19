@@ -70,3 +70,4 @@ Thumbs.db
 
 # Project-internal Claude assistant memory (per-developer, do not commit)
 CLAUDE.md
+build-dist-docker/
