@@ -19,8 +19,10 @@
   background: var(--bg);
 }
 
+/* Dark: the browser's preference, unless the host says which theme it shows
+   with data-dec406-theme="light|dark" on <html>. */
 @media (prefers-color-scheme: dark) {
-  .dec406 {
+  :root:not([data-dec406-theme='light']) .dec406 {
     --bg: #14181c;
     --fg: #e4e8ec;
     --muted: #98a2ab;
@@ -36,6 +38,22 @@
     --test-border: #ffa040;
     --test-blink-bg: #6b4a1c;
   }
+}
+:root[data-dec406-theme='dark'] .dec406 {
+  --bg: #14181c;
+  --fg: #e4e8ec;
+  --muted: #98a2ab;
+  --line: #2c333a;
+  --head: #1d2227;
+  --ok: #5cc27a;
+  --warn: #ff8a80;
+  --rejected: #6d747a;
+  --alert-bg: #4a1f1c;
+  --link: #82b1ff;
+  --alert-blink-bg: #6b2622;
+  --test-bg: #4a3214;
+  --test-border: #ffa040;
+  --test-blink-bg: #6b4a1c;
 }
 
 
