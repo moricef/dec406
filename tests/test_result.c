@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "compat.h"
 #include "dec406.h"
 
 static int g_pass = 0, g_fail = 0;
@@ -53,7 +54,7 @@ static void decode_sgb(const char *hex, int nflip, int self_test, dec406_result_
 
 int main(void) {
     /* The decoders print their usual text: keep it out of the report. */
-    if (!freopen("/dev/null", "w", stdout)) return 2;
+    if (!freopen(COMPAT_DEVNULL, "w", stdout)) return 2;
     dec406_result_t r;
 
     fprintf(stderr, "FGB orbitography, self-test frame sync\n");

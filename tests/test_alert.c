@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "compat.h"
 #include "dec406.h"
 #include "scan_alert.h"
 
@@ -50,7 +51,7 @@ static int alerts_on_second(const char *hex) {
 }
 
 int main(void) {
-    if (!freopen("/dev/null", "w", stdout)) return 2;
+    if (!freopen(COMPAT_DEVNULL, "w", stdout)) return 2;
     unsetenv("DEC406_ALERT_MODE");
     dec406_result_t r;
 
