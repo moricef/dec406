@@ -13,6 +13,7 @@
 
 #define _GNU_SOURCE
 #include "backend.h"
+#include "compat.h"
 #include "diag_log.h"
 #include "scan_alert.h"
 #include "scanner.h"
@@ -27,6 +28,16 @@
 
 static volatile sig_atomic_t running = 1;
 static void on_sigint(int s) { (void)s; running = 0; }
+
+/* --stop-on-eof: a parent program stops the scanner by closing its stdin,
+ * which works the same on Windows, where it cannot send SIGINT. */
+static void *stdin_main(void *arg) {
+    (void)arg;
+    char buf[256];
+    while (read(STDIN_FILENO, buf, sizeof buf) > 0) { }
+    running = 0;
+    return NULL;
+}
 
 static void *process_main(void *arg) {
     scanner_process((scanner_t *)arg);
@@ -82,10 +93,7 @@ const backend_ops_t *backend_find_by_name(const char *name) {
 }
 
 int main(int argc, char **argv) {
-    /* Line-buffer stdout: on a pipe it would otherwise be block-buffered
-     * while stderr never is, so `2>&1 | tee` interleaves decoder output
-     * (printf) with diagnostics (DIAG, stderr) in the wrong order. */
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    compat_init();
 
     /* Options may appear anywhere; the remaining arguments are positional. */
     const char *json_dest[JSON_MAX_SINKS];
@@ -93,6 +101,7 @@ int main(int argc, char **argv) {
     const char *station = getenv("DEC406_STATION");
     const char *mail_config = "data/config_mail.txt";
     int alert_json = 0;
+    int stop_on_eof = 0;
     int nargs = 0;
     for (int i = 0; i < argc; i++) {
         if (i > 0 && strcmp(argv[i], "--json") == 0 && i + 1 < argc) {
@@ -106,6 +115,8 @@ int main(int argc, char **argv) {
             station = argv[++i];
         else if (i > 0 && strcmp(argv[i], "--mail-config") == 0 && i + 1 < argc)
             mail_config = argv[++i];
+        else if (i > 0 && strcmp(argv[i], "--stop-on-eof") == 0)
+            stop_on_eof = 1;
         else if (i > 0 && strcmp(argv[i], "--alert-delivery") == 0 && i + 1 < argc) {
             const char *d = argv[++i];
             if (strcmp(d, "json") == 0) alert_json = 1;
@@ -123,7 +134,7 @@ int main(int argc, char **argv) {
         fprintf(stderr,
                 "Usage: %s <freq_start> <freq_end> [gain] [extra]"
                 " [--json -|file|udp://host:port]... [--station id] [--mail-config file]"
-                " [--alert-delivery mail|json]\n"
+                " [--alert-delivery mail|json] [--stop-on-eof]\n"
                 "  e.g. %s 406.0M 406.1M\n"
                 "       %s 431.9M 432.0M 15\n"
                 "       %s 406.0M 406.1M --json receptions.jsonl --json udp://192.168.1.50:4060\n"
@@ -134,7 +145,8 @@ int main(int argc, char **argv) {
         "The station id may also come from DEC406_STATION.\n"
         "--mail-config: alert mail settings (default data/config_mail.txt).\n"
         "--alert-delivery json: alerts become JSON alert events (status requested,\n"
-        "  with the mail subject and text) for the JSON reader to send; no sendemail.\n",
+        "  with the mail subject and text) for the JSON reader to send; no sendemail.\n"
+        "--stop-on-eof: stop when standard input closes.\n",
                 argv[0], argv[0], argv[0], argv[0]);
         return 1;
     }
@@ -230,7 +242,12 @@ int main(int argc, char **argv) {
         scan_alert_set_json_delivery();
         alerts_ok = 1;
     } else {
+#ifdef _WIN32
+        (void)mail_config;   /* no sendemail on Windows */
+        alerts_ok = 0;
+#else
         alerts_ok = (scan_alert_load_config(mail_config) == 0);
+#endif
     }
     printf("  alerts  : %s\n", !alerts_ok ? "disabled" : alert_json ? "enabled, sent by the JSON reader" : "enabled");
     if (alerts_ok && !alert_json) scan_alert_print_config_summary();
@@ -254,11 +271,11 @@ int main(int argc, char **argv) {
            (double)SCANNER_RING_SAMPLES / samp_rate);
     fflush(stdout);
 
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_sigint;
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
+    compat_on_stop(on_sigint);
+    if (stop_on_eof) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, stdin_main, NULL) == 0) pthread_detach(t);
+    }
 
     if (ops->start(backend, &scanner) != 0) {
         fprintf(stderr, "ERROR: backend start failed\n");

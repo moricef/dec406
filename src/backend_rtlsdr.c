@@ -1,15 +1,18 @@
 #define _GNU_SOURCE
 #include "backend.h"
+#include "compat.h"
 #include "diag_log.h"
 #include <fcntl.h>
-#include <linux/usbdevice_fs.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/usbdevice_fs.h>
+#include <sys/ioctl.h>
+#endif
 #include <rtl-sdr.h>
 
 #define SAMP_RATE 2457600u
@@ -34,7 +37,7 @@ struct backend {
 static int silence_stderr_begin(void) {
     fflush(stderr);
     int saved = dup(STDERR_FILENO);
-    int devnull = open("/dev/null", O_WRONLY);
+    int devnull = open(COMPAT_DEVNULL, O_WRONLY);
     if (devnull >= 0) {
         dup2(devnull, STDERR_FILENO);
         close(devnull);
@@ -49,6 +52,7 @@ static void silence_stderr_end(int saved) {
     close(saved);
 }
 
+#ifdef __linux__
 static void reset_rtl_usb(void) {
     FILE *p = popen("lsusb", "r");
     if (!p) return;
@@ -76,6 +80,9 @@ static void reset_rtl_usb(void) {
         usleep(2000000);
     }
 }
+#else
+static void reset_rtl_usb(void) {}
+#endif
 
 static int rtlsdr_probe(void) {
     int saved = silence_stderr_begin();

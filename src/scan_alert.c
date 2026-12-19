@@ -13,7 +13,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <pthread.h>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -409,6 +411,7 @@ static void report(unsigned id, const char *type, const char *hex_id,
     reporter(&r);
 }
 
+#ifndef _WIN32   /* no sendemail on Windows: JSON delivery only */
 typedef struct {
     unsigned id;
     char type[8];
@@ -434,6 +437,7 @@ static void *mail_main(void *arg) {
     free(j);
     return NULL;
 }
+#endif
 
 int scan_alert_send(const char *type, double freq_mhz, double snr_db,
                     const uint8_t *bits, size_t n_bits,
@@ -459,18 +463,14 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
     char hex[256];
     bits_to_hex(bits, n_bits, hex);
 
-    char *text = NULL;
-    size_t text_len = 0;
-    FILE *ms = open_memstream(&text, &text_len);
-    if (!ms) {
+    size_t text_size = strlen(body_text) + 1024;
+    char *text = malloc(text_size);
+    if (!text) {
         report(id, type, hex_id, freq_mhz, scan_alert_test_mode(), "failed", -1, NULL, NULL);
         return -1;
     }
-    if (scan_alert_test_mode())
-        fprintf(ms,
-                "*** DEC406_ALERT_TEST — alert filters bypassed.\n"
-                "*** This is NOT a distress alert.\n\n");
-    fprintf(ms,
+    snprintf(text, text_size,
+            "%s"
             "Date     : %s\n"
             "Type     : %s\n"
             "Frequence: %.4f MHz\n"
@@ -478,8 +478,9 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
             "Hex frame: %s\n"
             "\n"
             "%s",
+            scan_alert_test_mode() ? "*** DEC406_ALERT_TEST — alert filters bypassed.\n"
+                                     "*** This is NOT a distress alert.\n\n" : "",
             utc, type, freq_mhz, snr_db, hex, body_text);
-    fclose(ms);
 
     char subject[128];
     snprintf(subject, sizeof subject,
@@ -493,6 +494,11 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
         return 0;
     }
 
+#ifdef _WIN32
+    free(text);
+    report(id, type, hex_id, freq_mhz, scan_alert_test_mode(), "failed", -1, NULL, NULL);
+    return -1;
+#else
     /* Unique body file name: several alerts may be in flight at once. */
     static unsigned counter = 0;
     char body_path[96];
@@ -545,4 +551,5 @@ int scan_alert_send_ex(const char *type, double freq_mhz, double snr_db,
         return -1;
     }
     return 0;
+#endif
 }

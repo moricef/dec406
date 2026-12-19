@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "scanner.h"
+#include "compat.h"
 #include "dec406.h"
 #include "diag_log.h"
 #include "dsss_demod.h"
@@ -106,7 +107,7 @@ static char *capture_decode(const char *header, decode_print_fn fn,
     pthread_mutex_lock(&output_lock);
     fputs(header, stdout);
     fflush(stdout);
-    FILE *tmp = tmpfile();
+    FILE *tmp = compat_tmpfile();
     if (!tmp) {
         fn(bits, n, res);
         pthread_mutex_unlock(&output_lock);

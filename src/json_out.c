@@ -7,9 +7,16 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <io.h>
+#else
 #include <netdb.h>
 #include <sys/socket.h>
 #include <poll.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -21,6 +28,11 @@
 
 #define DEC406_VERSION "10.4"
 #define LINE_MAX_BYTES 4096
+#ifdef _WIN32
+#define OPEN_EXTRA (_O_BINARY | _O_NOINHERIT)
+#else
+#define OPEN_EXTRA O_CLOEXEC
+#endif
 #define CLOSE_GRACE_MS 2000   /* time left to a stalled reader at shutdown */
 
 /* ---------- formatting ---------- */
@@ -229,6 +241,7 @@ typedef struct {
     pthread_cond_t avail;
     pthread_t writer;
     int started;
+    int finished;      /* the writer thread has ended */
 } sink_t;
 
 static struct {
@@ -254,6 +267,23 @@ static int stop_deadline_passed(void) {
     return ms >= CLOSE_GRACE_MS;
 }
 
+#ifdef _WIN32
+/* Windows cannot poll a pipe: the write may block, and json_out_close()
+ * cancels it after CLOSE_GRACE_MS. */
+static int write_stream(int fd, const char *line, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        pthread_mutex_lock(&J.lock);
+        int give_up = J.stop && stop_deadline_passed();
+        pthread_mutex_unlock(&J.lock);
+        if (give_up) return -1;
+        int w = _write(fd, line + off, (unsigned)(len - off));
+        if (w <= 0) return -1;
+        off += (size_t)w;
+    }
+    return 0;
+}
+#else
 /* Stream (stdout, pipe): wait for room, then write at most PIPE_BUF bytes,
  * which a pipe accepts without blocking, so a reader that keeps the pipe
  * open without reading delays shutdown by CLOSE_GRACE_MS only.
@@ -279,6 +309,8 @@ static int write_stream(int fd, const char *line, size_t len) {
     return 0;
 }
 
+#endif
+
 /* File: an error (disk full, ...) loses this line only; later lines are
  * tried again, so the file resumes once there is room. */
 static int write_file(int fd, const char *line, size_t len) {
@@ -295,11 +327,18 @@ static int write_file(int fd, const char *line, size_t len) {
 /* UDP: one datagram per event, never blocking; a silent or unreachable
  * destination loses the datagram and nothing else. */
 static int write_udp(int fd, const char *line, size_t len) {
+#ifdef _WIN32   /* the socket itself is non-blocking */
+    int w = send((SOCKET)fd, line, (int)len, 0);
+    if (w == SOCKET_ERROR)
+        errno = WSAGetLastError() == WSAECONNRESET ? ECONNREFUSED : EIO;
+    return (w == (int)len) ? 0 : -1;
+#else
     for (;;) {
         ssize_t w = send(fd, line, len, MSG_DONTWAIT);
         if (w < 0 && errno == EINTR) continue;
         return (w == (ssize_t)len) ? 0 : -1;
     }
+#endif
 }
 
 static void write_to_sink(sink_t *s, const char *line) {
@@ -347,6 +386,7 @@ static void *writer_main(void *arg) {
         free(line);
         pthread_mutex_lock(&J.lock);
     }
+    s->finished = 1;
     pthread_mutex_unlock(&J.lock);
     return NULL;
 }
@@ -412,17 +452,38 @@ static int open_udp(const char *spec) {
     char *end = NULL;
     long pn = strtol(port, &end, 10);
     if (!*port || *end || pn < 1 || pn > 65535) return -1;
+#ifdef _WIN32
+    static int wsa_started;
+    if (!wsa_started) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return -1;
+        wsa_started = 1;
+    }
+#endif
     struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM,
                               .ai_flags = AI_NUMERICSERV };
     struct addrinfo *res = NULL;
     if (getaddrinfo(host, port, &hints, &res) != 0) return -1;
     int fd = -1;
     for (struct addrinfo *a = res; a && fd < 0; a = a->ai_next) {
+#ifdef _WIN32
+        /* Windows handles fit in 32 bits, sockets included */
+        SOCKET so = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        u_long nonblocking = 1;
+        if (so == INVALID_SOCKET) continue;
+        if (connect(so, a->ai_addr, (int)a->ai_addrlen) != 0 ||
+            ioctlsocket(so, FIONBIO, &nonblocking) != 0) {
+            closesocket(so);
+            continue;
+        }
+        fd = (int)so;
+#else
         fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
         if (fd >= 0 && connect(fd, a->ai_addr, a->ai_addrlen) != 0) {
             close(fd);
             fd = -1;
         }
+#endif
     }
     freeaddrinfo(res);
     return fd;
@@ -448,7 +509,7 @@ int json_out_add(const char *dest) {
         if (s->fd < 0) return -1;
     } else {
         s->kind = SINK_FILE;
-        s->fd = open(dest, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        s->fd = open(dest, O_WRONLY | O_CREAT | O_APPEND | OPEN_EXTRA, 0644);
         if (s->fd < 0) return -1;
     }
     J.n_sinks++;
@@ -462,7 +523,9 @@ int json_out_start(const char *station_id) {
     J.dropped = 0;
     J.sequence = 0;
     pthread_mutex_unlock(&J.lock);
+#ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
+#endif
     copy_utf8(J.station, sizeof J.station, station_id ? station_id : "");
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
@@ -507,7 +570,36 @@ void json_out_close(void) {
     for (int k = 0; k < J.n_sinks; k++) pthread_cond_signal(&J.sink[k].avail);
     pthread_mutex_unlock(&J.lock);
     for (int k = 0; k < J.n_sinks; k++) {
+#ifdef _WIN32
+        /* A stdout reader that stopped reading blocks the writer in _write():
+         * cancel it after the grace period, and if that does not free it
+         * leave the thread to the end of the process. */
+        int finished = !J.sink[k].started;
+        for (int late = 0; !finished && late < 50; ) {
+            pthread_mutex_lock(&J.lock);
+            finished = J.sink[k].finished;
+            int expired = stop_deadline_passed();
+            pthread_mutex_unlock(&J.lock);
+            if (finished) break;
+            if (expired) {
+                CancelSynchronousIo((HANDLE)pthread_gethandle(J.sink[k].writer));
+                late++;
+            }
+            Sleep(10);
+        }
+        if (!finished) {
+            pthread_mutex_lock(&J.lock);
+            J.dropped += J.sink[k].count + 1;
+            pthread_mutex_unlock(&J.lock);
+            pthread_detach(J.sink[k].writer);
+            continue;   /* its descriptor and queue are still in use */
+        }
+#endif
         if (J.sink[k].started) pthread_join(J.sink[k].writer, NULL);
+#ifdef _WIN32
+        if (J.sink[k].kind == SINK_UDP) closesocket((SOCKET)J.sink[k].fd);
+        else
+#endif
         close(J.sink[k].fd);
         pthread_cond_destroy(&J.sink[k].avail);
     }
