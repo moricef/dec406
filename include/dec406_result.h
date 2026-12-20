@@ -89,7 +89,8 @@ typedef enum {
     DEC406_DSSS_NONE = 0,         /* no SGB demodulation result */
     DEC406_DSSS_VALIDATED,        /* BCH valid with at most 4 repairs */
     DEC406_DSSS_DOUBTFUL,         /* only a 5-6 repair candidate was found */
-    DEC406_DSSS_FALLBACK          /* BCH failed: standard-loop bits returned */
+    DEC406_DSSS_FALLBACK,         /* BCH failed: standard-loop bits returned */
+    DEC406_DSSS_RECOVERED         /* exact BCH after phase-slip repair */
 } dec406_dsss_status_t;
 
 typedef struct {

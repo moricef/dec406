@@ -195,6 +195,15 @@ int bch_decode_250_202(const uint8_t *msg, uint8_t *out, uint8_t *cw_out)
     return rc;
 }
 
+uint64_t bch_250_202_parity_key(const uint8_t *bits)
+{
+    gf_init();
+    uint64_t key = 0;
+    for (int i = 0; i < 6; i++)
+        key |= (uint64_t)eval_at_alpha(bits, 2 * i + 1) << (8 * i);
+    return key;
+}
+
 int bch_decode_250_202_nerr(const uint8_t *msg, uint8_t *out, int *n_errors)
 {
     gf_init();

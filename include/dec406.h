@@ -32,6 +32,10 @@ void decode_2g_ex(const uint8_t *bits, dec406_result_t *out);
 void decode_beacon_ex(const uint8_t *bits, int length, dec406_result_t *out);
 /* For a systematic BCH code, zero corrected data implies zero parity. */
 int sgb_payload_is_zero(const uint8_t *corrected);
+
+/* BCH(250,202) parity of a 250-bit word, linear over GF(2): odd syndromes
+ * S1..S11 packed in 48 bits, 0 for an exact codeword. */
+uint64_t bch_250_202_parity_key(const uint8_t *bits);
 void decode_2g(const uint8_t *bits);
 /* Set the self-test mode for the next decode_2g() call, derived from the DSSS
  * PRN mode (self-test beacons use a distinct spreading code). Consumed and

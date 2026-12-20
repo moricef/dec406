@@ -120,6 +120,7 @@ static const char *dsss_status_name(dec406_dsss_status_t s) {
         case DEC406_DSSS_VALIDATED: return "validated";
         case DEC406_DSSS_DOUBTFUL:  return "doubtful";
         case DEC406_DSSS_FALLBACK:  return "fallback";
+        case DEC406_DSSS_RECOVERED: return "recovered";
     }
     return "unknown";
 }

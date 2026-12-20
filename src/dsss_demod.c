@@ -28,6 +28,7 @@
 #include "dec406.h"
 #include "despread.h"
 #include "freq_acq.h"
+#include "sgb_recover.h"
 #include "diag_log.h"
 
 /* Provided by dec406_v2g.c */
@@ -485,6 +486,25 @@ int dsss_receive_burst_info(const float complex *ota_buffer,
                 dinfo->z_score = sync->z_comb;
                 rc = 0;
                 break;
+            }
+        }
+
+        /* Before any 5-6 repair candidate: those can be wrong on a faded
+         * burst, whereas the recovery accepts exact codewords only. */
+        if (rc != 0) {
+            int best = -1;
+            for (int oi = 0; oi < N_OFFSETS; oi++)
+                if (synced[oi] && (best < 0 || syncs[oi].z_comb > syncs[best].z_comb))
+                    best = oi;
+            long start = best < 0 ? -1
+                : lround((double)syncs[best].off_i * (double)sps) + offsets[best];
+            if (sgb_recover(work, N, sps, isps / 2, start, acq.prn_mode,
+                            output_bits) == 0) {
+                dinfo->status = DEC406_DSSS_RECOVERED;
+                dinfo->nerr = 0;
+                dinfo->z_score = best < 0 ? 0.0f : syncs[best].z_comb;
+                if (z_score) *z_score = dinfo->z_score;
+                rc = 0;
             }
         }
 
