@@ -131,35 +131,35 @@ int despread_sync_mode(const float complex *samples, int num_chips,
     float sum_i = 0.0f, sum2_i = 0.0f;
     int   cnt_i = 0;
 
+    /* The four Costas references are 90-degree rotations of each other, so the
+     * magnitude is the same for all: compute one, count it four times to keep
+     * the z-score statistics unchanged. */
     for (int off = 0; off < search_hi; off++) {
-        for (int p = 0; p < 4; p++) {
-            float corr_re = 0.0f, corr_im = 0.0f;
-            for (int k = 0; k < DESPREAD_PREAMBLE_CHIPS; k++) {
-                float re = __real__ samples[off + k];
-                float im = __imag__ samples[off + k];
-                corr_re += re * exp_i[p][k] + im * exp_q[p][k];
-                corr_im += im * exp_i[p][k] - re * exp_q[p][k];
+        float corr_re = 0.0f, corr_im = 0.0f;
+        for (int k = 0; k < DESPREAD_PREAMBLE_CHIPS; k++) {
+            float re = __real__ samples[off + k];
+            float im = __imag__ samples[off + k];
+            corr_re += re * exp_i[0][k] + im * exp_q[0][k];
+            corr_im += im * exp_i[0][k] - re * exp_q[0][k];
+        }
+        float corr = sqrtf(corr_re * corr_re + corr_im * corr_im);
+        sum_i += 4.0f * corr;
+        sum2_i += 4.0f * corr * corr;
+        cnt_i += 4;
+        if (corr > best_i_abs) {
+            if (abs(off - best_off_i) >= DESPREAD_CHIPS_PER_BIT) {
+                second_i_abs = best_i_abs;
+                second_i_raw = best_i_raw;
+                second_off_i = best_off_i;
             }
-            float corr = sqrtf(corr_re * corr_re + corr_im * corr_im);
-            sum_i += corr;
-            sum2_i += corr * corr;
-            cnt_i++;
-            if (corr > best_i_abs) {
-                if (abs(off - best_off_i) >= DESPREAD_CHIPS_PER_BIT) {
-                    second_i_abs = best_i_abs;
-                    second_i_raw = best_i_raw;
-                    second_off_i = best_off_i;
-                }
-                best_i_abs = corr;
-                best_i_raw = corr;
-                best_off_i = off;
-                best_phase = p;
-            } else if (corr > second_i_abs &&
-                       abs(off - best_off_i) >= DESPREAD_CHIPS_PER_BIT) {
-                second_i_abs = corr;
-                second_i_raw = corr;
-                second_off_i = off;
-            }
+            best_i_abs = corr;
+            best_i_raw = corr;
+            best_off_i = off;
+        } else if (corr > second_i_abs &&
+                   abs(off - best_off_i) >= DESPREAD_CHIPS_PER_BIT) {
+            second_i_abs = corr;
+            second_i_raw = corr;
+            second_off_i = off;
         }
     }
     /* Resolve 4-phase ambiguity: all phases give same magnitude.
