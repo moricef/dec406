@@ -43,7 +43,7 @@
   const when = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR') : '—')
   const coord = (lat, lon) => (lat == null ? '—' : `${lat.toFixed(5)}, ${lon.toFixed(5)}`)
   const dsss = { validated: 'validée', doubtful: 'douteuse (5-6 corrections)',
-                 fallback: 'repli non validé', none: '—' }
+                 fallback: 'repli non validé', recovered: 'reconstruite (BCH exact)', none: '—' }
 
   // Small line chart of one value over time, as SVG.
   function chart(points, value) {
