@@ -595,19 +595,21 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     }
     if (coarse_diag) coarse_burst++;
 
+    memcpy(spec, chips, (size_t)n_chips * sizeof(float complex));
+    for (int i = n_chips; i < nf; i++) spec[i] = 0.0f;
+    fft_radix2(spec, nf);
+
     for (int s = 0; s < n_f; s++) {
         float f = freq_min + (float)s * FFTC_STEP_HZ;
 
-        nco_rotate(chips, n_chips, f, chip_rate, rot);
-        for (int i = n_chips; i < nf; i++) rot[i] = 0.0f;
-        memcpy(spec, rot, (size_t)nf * sizeof(float complex));
-        fft_radix2(spec, nf);
+        /* Wiping off f is a shift of the spectrum, to the nearest bin. */
+        int shift = (int)lroundf(f * (float)nf / chip_rate) & (nf - 1);
 
         for (int pq = 0; pq < 2; pq++) {
             const float complex *pf = (pq == 0) ? pf_i : pf_q;
             /* corr = IFFT(spec · PF):  IFFT(X) ∝ conj(FFT(conj(X))) */
             for (int i = 0; i < nf; i++)
-                work[i] = conjf(spec[i] * pf[i]);
+                work[i] = conjf(spec[(i + shift) & (nf - 1)] * pf[i]);
             fft_radix2(work, nf);
             float step_max = 0.0f;
             int   step_lag = 0;
