@@ -506,6 +506,68 @@ static int cmp_float_asc(const void *a, const void *b) {
 #define FFTC_FINE_HZ    1.0f   /* fine freq step */
 #define FFTC_FINE_RANGE 18.0f  /* fine search half-range around the coarse peak */
 
+/* Forward FFT for the acquisition search: Stockham radix-4 with one radix-2
+ * stage when needed. tw[i] = exp(-2*pi*i*I/n); tmp holds n values. */
+static void fft_twiddles(float complex *tw, int n)
+{
+    for (int i = 0; i < n; i++) {
+        double a = -2.0 * M_PI * (double)i / (double)n;
+        tw[i] = (float)cos(a) + (float)sin(a) * I;
+    }
+}
+
+static void fft_radix4(float complex *x, float complex *tmp,
+                       const float complex *tw, int n_total)
+{
+    float *a = (float *)x, *b = (float *)tmp;
+    int n = n_total, s = 1;
+    for (; n >= 4; n /= 4, s *= 4) {
+        int m = n / 4;
+        for (int p = 0; p < m; p++) {
+            float w1r = __real__ tw[p * s],     w1i = __imag__ tw[p * s];
+            float w2r = __real__ tw[2 * p * s], w2i = __imag__ tw[2 * p * s];
+            float w3r = __real__ tw[3 * p * s], w3i = __imag__ tw[3 * p * s];
+            const float *restrict i0 = a + 2 * s * p;
+            const float *restrict i1 = i0 + 2 * s * m;
+            const float *restrict i2 = i1 + 2 * s * m;
+            const float *restrict i3 = i2 + 2 * s * m;
+            float *restrict o0 = b + 8 * s * p;
+            float *restrict o1 = o0 + 2 * s;
+            float *restrict o2 = o1 + 2 * s;
+            float *restrict o3 = o2 + 2 * s;
+            for (int q = 0; q < s; q++) {
+                int r = 2 * q, i = r + 1;
+                float sr = i0[r] + i2[r], si = i0[i] + i2[i];
+                float dr = i0[r] - i2[r], di = i0[i] - i2[i];
+                float tr = i1[r] + i3[r], ti = i1[i] + i3[i];
+                float jr = i1[i] - i3[i], ji = i3[r] - i1[r];
+                float r1 = dr + jr, m1 = di + ji;
+                float r2 = sr - tr, m2 = si - ti;
+                float r3 = dr - jr, m3 = di - ji;
+                o0[r] = sr + tr;
+                o0[i] = si + ti;
+                o1[r] = r1 * w1r - m1 * w1i;
+                o1[i] = r1 * w1i + m1 * w1r;
+                o2[r] = r2 * w2r - m2 * w2i;
+                o2[i] = r2 * w2i + m2 * w2r;
+                o3[r] = r3 * w3r - m3 * w3i;
+                o3[i] = r3 * w3i + m3 * w3r;
+            }
+        }
+        float *t = a; a = b; b = t;
+    }
+    if (n == 2) {
+        for (int q = 0; q < 2 * s; q++) {
+            float u = a[q], v = a[q + 2 * s];
+            b[q] = u + v;
+            b[q + 2 * s] = u - v;
+        }
+        float *t = a; a = b; b = t;
+    }
+    if (a != (float *)x)
+        memcpy(x, a, (size_t)n_total * sizeof(float complex));
+}
+
 static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
                                       float chip_rate,
                                       float freq_min, float freq_max,
@@ -532,9 +594,11 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     float complex *rot   = (float complex *)malloc((size_t)nf * sizeof(float complex));
     float complex *spec  = (float complex *)malloc((size_t)nf * sizeof(float complex));
     float complex *work  = (float complex *)malloc((size_t)nf * sizeof(float complex));
-    if (!prn_i || !prn_q || !ei || !eq || !pf_i || !pf_q || !rot || !spec || !work) {
+    float complex *tmp   = (float complex *)malloc((size_t)nf * sizeof(float complex));
+    float complex *tw    = (float complex *)malloc((size_t)nf * sizeof(float complex));
+    if (!prn_i || !prn_q || !ei || !eq || !pf_i || !pf_q || !rot || !spec || !work || !tmp || !tw) {
         free(prn_i); free(prn_q); free(ei); free(eq);
-        free(pf_i); free(pf_q); free(rot); free(spec); free(work);
+        free(pf_i); free(pf_q); free(rot); free(spec); free(work); free(tmp); free(tw);
         return -1;
     }
 
@@ -547,13 +611,14 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
         ei[k] = 1.0f - 2.0f * (float)prn_i[k];
         eq[k] = 1.0f - 2.0f * (float)prn_q[k];
     }
+    fft_twiddles(tw, nf);
     /* Coarse matched filters: PF = conj(FFT(first FFTC_COARSE_L chips)). */
     for (int k = 0; k < FFTC_COARSE_L; k++) {
         pf_i[k] = ei[k];
         pf_q[k] = eq[k];
     }
-    fft_radix2(pf_i, nf);
-    fft_radix2(pf_q, nf);
+    fft_radix4(pf_i, tmp, tw, nf);
+    fft_radix4(pf_q, tmp, tw, nf);
     for (int i = 0; i < nf; i++) {
         pf_i[i] = conjf(pf_i[i]);
         pf_q[i] = conjf(pf_q[i]);
@@ -577,7 +642,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     float *step_vals = (float *)malloc((size_t)max_steps * sizeof(float));
     if (!step_vals) {
         free(prn_i); free(prn_q); free(ei); free(eq);
-        free(pf_i); free(pf_q); free(rot); free(spec); free(work);
+        free(pf_i); free(pf_q); free(rot); free(spec); free(work); free(tmp); free(tw);
         return -1;
     }
 
@@ -597,7 +662,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
 
     memcpy(spec, chips, (size_t)n_chips * sizeof(float complex));
     for (int i = n_chips; i < nf; i++) spec[i] = 0.0f;
-    fft_radix2(spec, nf);
+    fft_radix4(spec, tmp, tw, nf);
 
     for (int s = 0; s < n_f; s++) {
         float f = freq_min + (float)s * FFTC_STEP_HZ;
@@ -610,7 +675,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
             /* corr = IFFT(spec · PF):  IFFT(X) ∝ conj(FFT(conj(X))) */
             for (int i = 0; i < nf; i++)
                 work[i] = conjf(spec[(i + shift) & (nf - 1)] * pf[i]);
-            fft_radix2(work, nf);
+            fft_radix4(work, tmp, tw, nf);
             float step_max = 0.0f;
             int   step_lag = 0;
             for (int lag = 0; lag <= last_lag; lag++) {
@@ -650,7 +715,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
      * there is no DSSS signal — skip the fine stage to save CPU. */
     if (conf < 5.0f) {
         free(prn_i); free(prn_q); free(ei); free(eq);
-        free(pf_i); free(pf_q); free(rot); free(spec); free(work);
+        free(pf_i); free(pf_q); free(rot); free(spec); free(work); free(tmp); free(tw);
         result->freq_hz      = best_f;
         result->confidence   = conf;
         result->costas_phase = best_phase;
@@ -702,7 +767,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     }
 
     free(prn_i); free(prn_q); free(ei); free(eq);
-    free(pf_i); free(pf_q); free(rot); free(spec); free(work);
+    free(pf_i); free(pf_q); free(rot); free(spec); free(work); free(tmp); free(tw);
 
     result->freq_hz      = f_fine;
     result->confidence   = conf;
