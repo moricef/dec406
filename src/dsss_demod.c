@@ -131,13 +131,20 @@ static int acquire_sgb_prn(const float complex *chips, int n_chips,
          despread_prn_mode_name(acq->prn_mode),
          (double)conf_min);
 
-    rc = freq_acq_fft_corr(chips, n_chips, chip_rate,
-                           -ACQ_WIDE_RANGE_HZ, ACQ_WIDE_RANGE_HZ,
-                           max_lag, acq);
-    if (rc == 0 && acq->confidence >= conf_min) {
-        DIAG("[dsss_demod] acquisition accepted in +/-%.0f Hz window\n",
-             (double)ACQ_WIDE_RANGE_HZ);
-        return 0;
+    /* Only the two outer bands: the centre has just been searched. */
+    const float lo[2] = { -ACQ_WIDE_RANGE_HZ, ACQ_FAST_RANGE_HZ };
+    for (int b = 0; b < 2; b++) {
+        freq_acq_result_t r;
+        rc = freq_acq_fft_corr(chips, n_chips, chip_rate, lo[b],
+                               lo[b] + ACQ_WIDE_RANGE_HZ - ACQ_FAST_RANGE_HZ,
+                               max_lag, &r);
+        if (rc != 0) continue;
+        if (r.confidence > acq->confidence) *acq = r;
+        if (r.confidence >= conf_min) {
+            DIAG("[dsss_demod] acquisition accepted in +/-%.0f Hz window\n",
+                 (double)ACQ_WIDE_RANGE_HZ);
+            return 0;
+        }
     }
 
     return -1;
