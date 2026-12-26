@@ -62,6 +62,7 @@
           }
         },
         "hex_id": { "type": "string", "description": "FGB 15 hex, SGB 23 hex. Frame events only." },
+        "checksum": { "type": ["string", "null"], "description": "C/S G.005 Annex D five-character registration checksum of hex_id. Frame events only." },
         "country": { "type": "integer" },
         "country_name": { "type": ["string", "null"] },
         "protocol": { "type": "integer", "description": "FGB: 3-bit user code or 4-bit location code." },

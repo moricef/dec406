@@ -56,6 +56,7 @@ typedef struct {
     dec406_confidence_t confidence;
 
     char hex_id[24];              /* FGB 15 hex, SGB 23 hex */
+    char checksum[6];             /* C/S G.005 registration checksum, "" if none */
     uint16_t country;
     const char *country_name;
     int protocol;                 /* FGB protocol code, -1 for SGB */

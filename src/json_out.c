@@ -172,6 +172,7 @@ int json_format_reception(char *buf, size_t size, const dec406_reception_t *rx,
 
     if (r->valid) {
         jb_str(&b, "hex_id", r->hex_id);
+        jb_str(&b, "checksum", r->checksum[0] ? r->checksum : NULL);
         jb_int(&b, "country", r->country);
         jb_str(&b, "country_name", r->country_name);
         if (!sgb) {

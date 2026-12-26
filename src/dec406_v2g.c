@@ -22,6 +22,7 @@
 #include "dec406.h"
 #include "display_utils.h"
 #include "country_codes.h"
+#include "uin_checksum.h"
 #include "diag_log.h"
 
 // ===================================================
@@ -643,6 +644,14 @@ static void decode_vessel_id(const uint8_t *bits, int type, char *output) {
             }
             break;
             
+        case 7:  // Reserved for system testing (T.018 Table 3.2)
+            {
+                unsigned long long v = 0;
+                for (int i = 0; i < 44; i++) v = (v << 1) | (bits[93 + i] & 1);
+                sprintf(output, "Reserved for system testing (%011llX)", v);
+            }
+            break;
+
         default:
             strcpy(output, "Reserved Type");
     }
@@ -907,6 +916,7 @@ void decode_2g_ex(const uint8_t *rx_bits, dec406_result_t *out) {
         out->confidence = nerr > 4 ? DEC406_CONF_DOUBTFUL : DEC406_CONF_CLEAN;
         memcpy(out->corrected_hex, info.corrected_hex, sizeof out->corrected_hex);
         snprintf(out->hex_id, sizeof out->hex_id, "%s", info.hex_id);
+        dec406_uin_checksum(out->hex_id, out->checksum);
         out->country = info.country;
         out->country_name = get_country_name(info.country);
         out->beacon_type = info.beacon_type;
@@ -944,8 +954,19 @@ void print_beacon_info(const BeaconInfo *info) {
     printf("\n[IDENTIFICATION]");
     printf("\n Frame Mode: %s", info->frame_is_self_test ? "Self-test" : "Normal");
     printf("\n 23 Hex ID: %s", info->hex_id);
+    {
+        char cs[6];
+        if (dec406_uin_checksum(info->hex_id, cs) == 0)
+            printf("\n Checksum: %s", cs);
+    }
     printf("\n Corrected 250 bits: %s", info->corrected_hex);
     printf("\n TAC Number: %u (0x%04X)", info->tac, info->tac);
+    if (info->tac == 65535)
+        printf(" - System beacon: calibration");
+    else if (info->tac == 65534)
+        printf(" - System beacon: QMS");
+    else if (info->tac >= 65521)
+        printf(" - System beacon");
     printf("\n Serial Number: %u (0x%04X)", info->serial, info->serial);
     printf("\n Country Code: %u (%s)", info->country, get_country_name(info->country));
     printf("\n Type: ");

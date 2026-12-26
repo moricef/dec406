@@ -9,6 +9,7 @@
 
 #include "compat.h"
 #include "dec406.h"
+#include "uin_checksum.h"
 
 static int g_pass = 0, g_fail = 0;
 
@@ -64,6 +65,7 @@ int main(void) {
     check_int("reject", r.reject, DEC406_REJECT_NONE);
     check_int("generation", r.generation, DEC406_GEN_FGB);
     check_str("hex_id", r.hex_id, "9C821A7492EA500");
+    check_str("checksum", r.checksum, "2628A");
     check_int("country", r.country, 228);
     check_int("protocol (user code 000)", r.protocol, 0);
     check_int("orbitography", r.orbitography, 1);
@@ -157,6 +159,7 @@ int main(void) {
         decode_beacon_ex(bits, 111, &r);
         check_int("bad length: valid", r.valid, 0);
         check_str("bad length: hex_id", r.hex_id, "");
+        check_str("bad length: checksum", r.checksum, "");
         check_int("bad length: reason", r.reject, DEC406_REJECT_NOT_EVALUATED);
         check_int("bad length: bch_valid", r.bch_valid, DEC406_BCH_NOT_EVALUATED);
         check_int("bad length: n_bits", r.n_bits, 0);
@@ -187,6 +190,8 @@ int main(void) {
     check_int("valid", r.valid, 1);
     check_int("generation", r.generation, DEC406_GEN_SGB);
     check_str("hex_id", r.hex_id, "9C77FFFE1A7F00000000000");
+    check_str("checksum", r.checksum, "42C1C");
+    check_str("identification", r.identification, "Reserved for system testing (00000000000)");
     check_int("tac", r.tac, 65535);
     check_int("serial", r.serial, 8615);
     check_int("country", r.country, 227);
@@ -235,6 +240,67 @@ int main(void) {
         check_int("corrects to zero: reason", r.reject, DEC406_REJECT_DEGENERATE);
         check_int("corrects to zero: bch_valid", r.bch_valid, 1);
         check_int("corrects to zero: corrected_bits", r.corrected_bits, 3);
+    }
+
+    fprintf(stderr, "UIN checksum, C/S G.005 Annex D Table D.3\n");
+    {
+        static const char *v[][2] = {
+            {"2DCC3FB834FFBFF", "885BC"},
+            {"2DCC3FB858FFBFF", "AE919"},
+            {"ADCE089F7C4106D", "D31F8"},
+            {"ADCE08AA044006D", "B3066"},
+            {"ADCE08ABE84106D", "56B73"},
+            {"ADCE08BC004086D", "97A1D"},
+            {"ADCE08BC744006D", "96637"},
+            {"2DCC44328EFFBFF", "93F7C"},
+            {"ADCE08958C4046D", "3B7A0"},
+            {"ADCE0895A04046D", "58C78"},
+            {"2DC8555076FFBFF", "A8163"},
+            {"ADCE08969C4046D", "0D618"},
+            {"ADCE089A1C4006D", "EA65B"},
+            {"ADCE08B69C4106D", "33ADA"},
+            {"ADCE08BB484106D", "71DCF"},
+            {"2DCE4E1FE0FFBFF", "9ADD3"},
+            {"2DCE4E17B8FFBFF", "2DBC4"},
+            {"ADCC07FC0440401", "F95BB"},
+            {"ADCC07FCB440401", "F093A"},
+            {"ADCC07FCB840401", "B539B"},
+            {"ADCE0884984046D", "BA05E"},
+            {"2DCC3FC806FFBFF", "AA605"},
+            {"2DCC445744FFBFF", "3DA69"},
+            {"ADCD02355542801", "2D88A"},
+            {"ADCD02354542801", "7CC0C"},
+            {"ADF7DA6D7090000000F9129", "2C019"},
+            {"9EF7DA6D709000000000000", "BC494"},
+            {"ADF7DA6D7092E33BA475940", "E1A38"},
+            {"A037DA6D7092937D7175940", "25A20"},
+            {"B5F46E783F23924E9D65028", "5052C"},
+            {"9977DA6D709000000000000", "A3BEC"},
+            {"ADF587AA62B157AE36DC552", "6E036"},
+            {"A2F669AB2D930E18709B40C", "47E37"},
+            {"ADF68E50F4B47C5D5700000", "6AAD4"},
+            {"99B49C6B4E9444914B00000", "620B8"},
+            {"A794B4C00872E33B9D64A04", "1A5E4"},
+            {"CF559BC97704D7B87B00000", "428B0"},
+            {"9E15CA4E9DA396A62CB83D0", "CC69C"},
+            {"AF54F301DC75A77F98D3FFF", "73526"},
+            {"A2D7691BC1714264B696523", "C1D43"},
+            {"D8D7FFFC001F00000000001", "C50F1"},   /* official online decoder */
+        };
+        int ok = 1;
+        for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) {
+            char cs[6];
+            if (dec406_uin_checksum(v[i][0], cs) != 0 || strcmp(cs, v[i][1]) != 0) {
+                fprintf(stderr, "    %s: got %s, expected %s\n", v[i][0], cs, v[i][1]);
+                ok = 0;
+            }
+        }
+        check_int("41 checksum vectors", ok, 1);
+        char cs[6];
+        check_int("lowercase accepted", dec406_uin_checksum("2dcc3fb834ffbff", cs) == 0 && strcmp(cs, "885BC") == 0, 1);
+        check_int("bad length rejected", dec406_uin_checksum("2DCC3FB834FFBF", cs), -1);
+        check_int("non-hex rejected", dec406_uin_checksum("SYS-ORBIT000000", cs), -1);
+        check_str("rejected: empty", cs, "");
     }
 
     fprintf(stderr, "\n===== RESULTS: %d passed, %d failed =====\n", g_pass, g_fail);

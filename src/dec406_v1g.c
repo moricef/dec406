@@ -22,6 +22,7 @@
 #include "display_utils.h"
 #include "diag_log.h"
 #include "country_codes.h"
+#include "uin_checksum.h"
 
 // ===================================================
 // Constants and structures
@@ -1265,6 +1266,7 @@ void decode_1g_ex(const uint8_t *bits, int length, dec406_result_t *out) {
         out->valid = 1;
         out->reject = DEC406_REJECT_NONE;
         snprintf(out->hex_id, sizeof out->hex_id, "%s", info.hex_id);
+        dec406_uin_checksum(out->hex_id, out->checksum);
         out->country = info.country_code;
         out->country_name = get_country_name(info.country_code);
         out->protocol = info.protocol_bits;
@@ -1306,6 +1308,11 @@ void decode_1g_ex(const uint8_t *bits, int length, dec406_result_t *out) {
     printf("\nProtocol: %d (%s)", info.protocol_bits, protocol_name);
     printf("\nCountry: %u (%s)", info.country_code, get_country_name(info.country_code));
     printf("\nHex ID: %s", info.hex_id);
+    {
+        char cs[6];
+        if (dec406_uin_checksum(info.hex_id, cs) == 0)
+            printf("\nChecksum: %s", cs);
+    }
     printf("\nIdentification: %s", info.vessel_id);
     if (is_orbitography)
         print_orbitography_details(frame_str, length, info.hex_id);
