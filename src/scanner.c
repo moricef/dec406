@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <stdint.h>
 #include <unistd.h>
 
 #define NF_ALPHA 0.02
@@ -366,6 +367,112 @@ static void fgb_fill_repairs(dec406_reception_t *rx) {
     r->bch2_corrected = rx->fgb.bch2_corrected;
 }
 
+
+/* FGB IQ recording, enabled by DEC406_FGB_IQ_DIR: every burst that is not an
+ * orbitography frame, and the first frame of each Hex ID, are written as
+ * SigMF ci16 at about 51.2 kS/s, carrier wiped off to 0 Hz. Only the FGB
+ * decode worker calls this. */
+#define FGB_IQ_OUT_RATE 51200.0
+#define FGB_IQ_SEEN_MAX 1024
+
+static char fgb_iq_seen[FGB_IQ_SEEN_MAX][24];
+static int fgb_iq_nseen;
+
+static int fgb_iq_first_sighting(const char *hex) {
+    for (int i = 0; i < fgb_iq_nseen; i++)
+        if (strcmp(fgb_iq_seen[i], hex) == 0) return 0;
+    if (fgb_iq_nseen < FGB_IQ_SEEN_MAX)
+        snprintf(fgb_iq_seen[fgb_iq_nseen++], sizeof fgb_iq_seen[0], "%s", hex);
+    return 1;
+}
+
+static void fgb_iq_record(scanner_t *s, const scanner_decode_job_t *job,
+                          const dec406_reception_t *rx, const char *dir) {
+    int decim = (int)lround((double)s->samp_rate / FGB_IQ_OUT_RATE);
+    if (decim < 1) decim = 1;
+    double out_rate = (double)s->samp_rate / decim;
+    int ntaps = 4 * decim + 1, half = ntaps / 2;
+    size_t nout = job->n_samples / (size_t)decim;
+    float *h = malloc((size_t)ntaps * sizeof *h);
+    float complex *y = malloc((nout ? nout : 1) * sizeof *y);
+    int16_t *iq = malloc((nout ? nout : 1) * 2 * sizeof *iq);
+    if (!h || !y || !iq || nout == 0) goto out;
+
+    double fc = 0.4 / decim, hsum = 0.0;      /* cycles per input sample */
+    for (int k = 0; k < ntaps; k++) {
+        int m = k - half;
+        double sinc = m ? sin(2.0 * M_PI * fc * m) / (M_PI * m) : 2.0 * fc;
+        h[k] = (float)(sinc * (0.54 - 0.46 * cos(2.0 * M_PI * k / (ntaps - 1))));
+        hsum += h[k];
+    }
+    float peak = 1e-12f;
+    for (size_t o = 0; o < nout; o++) {
+        long c = (long)o * decim;
+        float complex acc = 0.0f;
+        for (int k = 0; k < ntaps; k++) {
+            long i = c + k - half;
+            if (i >= 0 && i < (long)job->n_samples) acc += h[k] * job->samples[i];
+        }
+        y[o] = acc / (float)hsum;
+        float a = fmaxf(fabsf(crealf(y[o])), fabsf(cimagf(y[o])));
+        if (a > peak) peak = a;
+    }
+    float scale = 30000.0f / peak;
+    for (size_t o = 0; o < nout; o++) {
+        iq[2 * o] = (int16_t)lrintf(crealf(y[o]) * scale);
+        iq[2 * o + 1] = (int16_t)lrintf(cimagf(y[o]) * scale);
+    }
+
+    struct tm tmv;
+    gmtime_r(&job->received_at.tv_sec, &tmv);
+    char stamp[32], iso[40], base[512], path[540];
+    strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &tmv);
+    strftime(iso, sizeof iso, "%Y-%m-%dT%H:%M:%S", &tmv);
+    const char *hex = rx->result.hex_id[0] ? rx->result.hex_id : "nohex";
+    snprintf(base, sizeof base, "%s/fgb_%s_%s_b%lu", dir, stamp, hex,
+             (unsigned long)job->burst_id);
+
+    snprintf(path, sizeof path, "%s.sigmf-data", base);
+    FILE *fp = fopen(path, "wb");
+    if (!fp) { DWARN("WARNING: cannot write %s\n", path); goto out; }
+    size_t wrote = fwrite(iq, sizeof *iq, 2 * nout, fp);
+    fclose(fp);
+    if (wrote != 2 * nout) { DWARN("WARNING: short write %s\n", path); goto out; }
+
+    snprintf(path, sizeof path, "%s.sigmf-meta", base);
+    fp = fopen(path, "w");
+    if (!fp) { DWARN("WARNING: cannot write %s\n", path); goto out; }
+    fprintf(fp,
+            "{\n  \"global\": {\n"
+            "    \"core:datatype\": \"ci16_le\",\n"
+            "    \"core:sample_rate\": %.3f,\n"
+            "    \"core:version\": \"1.0.0\",\n"
+            "    \"core:recorder\": \"dec406_scan\",\n"
+            "    \"core:description\": \"FGB burst, carrier wiped off to 0 Hz, "
+            "decimated by %d from %u S/s\"\n  },\n"
+            "  \"captures\": [ {\n"
+            "    \"core:sample_start\": 0,\n"
+            "    \"core:frequency\": %.1f,\n"
+            "    \"core:datetime\": \"%s.%03ldZ\"\n  } ],\n"
+            "  \"annotations\": [ {\n"
+            "    \"core:sample_start\": %ld,\n"
+            "    \"core:sample_count\": %zu,\n"
+            "    \"core:label\": \"%s\",\n"
+            "    \"dec406:burst_id\": %lu,\n"
+            "    \"dec406:snr_db\": %.1f,\n"
+            "    \"dec406:corrected_hex\": \"%s\"\n  } ]\n}\n",
+            out_rate, decim, (unsigned)s->samp_rate,
+            s->center_hz + job->offset_hz,
+            iso, job->received_at.tv_nsec / 1000000L,
+            job->head_samples / decim, nout - (size_t)(job->head_samples / decim),
+            hex, (unsigned long)job->burst_id, job->snr_db,
+            rx->result.corrected_hex);
+    fclose(fp);
+    output_printf("  FGB IQ recorded: %s.sigmf-data\n", base);
+out:
+    free(h); free(y); free(iq);
+}
+
 static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
     wipeoff_window(job->samples, job->n_samples, s->samp_rate, job->offset_hz);
 
@@ -410,6 +517,10 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
                                body, rx.result.hex_id);
         pthread_mutex_unlock(&alert_lock);
         free(body);
+        const char *iq_dir = getenv("DEC406_FGB_IQ_DIR");
+        if (iq_dir && *iq_dir && rx.result.valid && rx.result.hex_id[0] &&
+            (fgb_iq_first_sighting(rx.result.hex_id) || !rx.result.orbitography))
+            fgb_iq_record(s, job, &rx, iq_dir);
     } else if (rc == -2) {
         output_printf("  FGB burst — BCH FAIL\n");
     } else {
