@@ -82,12 +82,13 @@ static size_t find_burst_start(const float complex *buf, size_t n, float fs) {
 }
 
 static void print_usage(const char *p) {
-    printf("Usage: %s <file> [-s rate] [-f freq] [-u] [-i] [-I]\n", p);
+    printf("Usage: %s <file> [-s rate] [-f freq] [-u] [-i] [-I] [-L]\n", p);
     printf("  -s  Sample rate (default 2457600)\n");
     printf("  -f  Frequency offset in Hz\n");
     printf("  -u  RTL-SDR uint8 input\n");
     printf("  -i  int16 input\n");
     printf("  -I  int32 input (SDRangel ci32_le)\n");
+    printf("  -L  long acquisition for weak satellite (1544 MHz) bursts\n");
 }
 
 static void print_hex(const uint8_t *bits, int len) {
@@ -150,6 +151,7 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i],"-u")) u8 = 1;
         else if (!strcmp(argv[i],"-i")) i16 = 1;
         else if (!strcmp(argv[i],"-I")) i32 = 1;
+        else if (!strcmp(argv[i],"-L")) dsss_set_long_acquisition(1);
         else fn = argv[i];
     }
     if (!fn) { print_usage(argv[0]); return 1; }
@@ -162,8 +164,9 @@ int main(int argc, char *argv[]) {
     uint8_t out[DSSS_PAYLOAD_BITS + DSSS_PARITY_BITS];
     memset(out, 0, sizeof(out));
 
-    /* Window must hold a full 1.0 s burst plus one scan step (0.25 s) of
-     * slack, so every burst lands fully inside at least one window. */
+    /* Window must hold a full 1.0 s burst plus one scan step of slack, so
+     * every burst lands fully inside at least one window. The step must not
+     * exceed the preamble lag range searched by dsss_demod (0.21 s). */
     size_t win = (size_t)(fs * 1.35f);
     float complex *buf = calloc(win, sizeof(float complex));
     if (!buf) return 1;
@@ -180,7 +183,7 @@ int main(int argc, char *argv[]) {
     printf("File: %.1f MB, %zu samples (%.1f s)\n", (double)fbytes/1e6, total, (double)total/fs);
 
     if (total < win) win = total;
-    size_t step = (size_t)(fs * 0.25);
+    size_t step = (size_t)(fs * 0.20);
     int found = 0;
     float best_z = 0.0f;
     despread_prn_mode_t best_prn_mode = DESPREAD_PRN_NORMAL;
