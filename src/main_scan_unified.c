@@ -15,6 +15,7 @@
 #include "backend.h"
 #include "compat.h"
 #include "diag_log.h"
+#include "dsss_demod.h"
 #include "scan_alert.h"
 #include "scanner.h"
 #include "json_out.h"
@@ -175,6 +176,10 @@ int main(int argc, char **argv) {
     printf("  band    : %.3f - %.3f MHz   (span %.0f kHz)\n",
            f1 / 1e6, f2 / 1e6, span / 1e3);
     printf("  center  : %.3f MHz\n", center_hz / 1e6);
+    if (center_hz > 1e9) {
+        dsss_set_long_acquisition(1);
+        printf("  SGB acq : long second attempt (satellite downlink)\n");
+    }
     fflush(stdout);
 
     const char *forced = getenv("DEC406_BACKEND");

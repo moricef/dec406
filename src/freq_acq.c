@@ -503,6 +503,8 @@ static int cmp_float_asc(const void *a, const void *b) {
 #define FFTC_PRN_LEN    4096   /* preamble chips generated */
 #define FFTC_COARSE_L   1024   /* chips correlated in the coarse FFT stage */
 #define FFTC_STEP_HZ    12.0f  /* coarse freq step (1024-chip null ~37 Hz) */
+#define FFTC_LONG_L     4096   /* long coarse stage: weak satellite bursts */
+#define FFTC_LONG_STEP_HZ 3.0f /* 4096-chip null ~9 Hz */
 #define FFTC_FINE_HZ    1.0f   /* fine freq step */
 #define FFTC_FINE_RANGE 18.0f  /* fine search half-range around the coarse peak */
 
@@ -573,6 +575,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
                                       float freq_min, float freq_max,
                                       int max_lag,
                                       despread_prn_mode_t mode,
+                                      int coarse_l, float step_hz,
                                       freq_acq_result_t *result)
 {
     if (!chips || !result || chip_rate <= 0.0f)
@@ -582,8 +585,8 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     int nf = FFTC_N;
     if (n_chips < FFTC_PRN_LEN + 64)
         return -1;
-    if (n_chips + FFTC_COARSE_L > nf)        /* keep the correlation linear */
-        n_chips = nf - FFTC_COARSE_L;
+    if (n_chips + coarse_l > nf)             /* keep the correlation linear */
+        n_chips = nf - coarse_l;
 
     int8_t        *prn_i = (int8_t *)malloc(FFTC_PRN_LEN);
     int8_t        *prn_q = (int8_t *)malloc(FFTC_PRN_LEN);
@@ -612,8 +615,8 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
         eq[k] = 1.0f - 2.0f * (float)prn_q[k];
     }
     fft_twiddles(tw, nf);
-    /* Coarse matched filters: PF = conj(FFT(first FFTC_COARSE_L chips)). */
-    for (int k = 0; k < FFTC_COARSE_L; k++) {
+    /* Coarse matched filters: PF = conj(FFT(first coarse_l chips)). */
+    for (int k = 0; k < coarse_l; k++) {
         pf_i[k] = ei[k];
         pf_q[k] = eq[k];
     }
@@ -625,7 +628,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     }
 
     /* ---- Stage 1: coarse 2D (frequency × chip-lag) search ---- */
-    int    last_lag = n_chips - FFTC_COARSE_L;
+    int    last_lag = n_chips - coarse_l;
     /* The preamble lives inside the window's pre-roll; restrict the lag
      * search to that region so spurious correlations in the post-preamble
      * data/noise (observed beating the real peak at lags 9000-11000) cannot
@@ -633,7 +636,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
      * still has the full buffer at the located lag. */
     if (max_lag > 0 && max_lag < last_lag)
         last_lag = max_lag;
-    int    n_f = (int)((freq_max - freq_min) / FFTC_STEP_HZ) + 1;
+    int    n_f = (int)((freq_max - freq_min) / step_hz) + 1;
     float  peak_pwr = 0.0f, best_f = 0.0f;
     int    best_lag = 0, best_phase = 0;
     double sum_step = 0.0;
@@ -665,7 +668,7 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     fft_radix4(spec, tmp, tw, nf);
 
     for (int s = 0; s < n_f; s++) {
-        float f = freq_min + (float)s * FFTC_STEP_HZ;
+        float f = freq_min + (float)s * step_hz;
 
         /* Wiping off f is a shift of the spectrum, to the nearest bin. */
         int shift = (int)lroundf(f * (float)nf / chip_rate) & (nf - 1);
@@ -785,11 +788,11 @@ static int freq_acq_fft_corr_one_mode(const float complex *chips, int n_chips,
     return 0;
 }
 
-int freq_acq_fft_corr(const float complex *chips, int n_chips,
-                      float chip_rate,
-                      float freq_min, float freq_max,
-                      int max_lag,
-                      freq_acq_result_t *result)
+static int fft_corr_both_modes(const float complex *chips, int n_chips,
+                               float chip_rate,
+                               float freq_min, float freq_max,
+                               int max_lag, int coarse_l, float step_hz,
+                               freq_acq_result_t *result)
 {
     if (!result)
         return -1;
@@ -797,11 +800,12 @@ int freq_acq_fft_corr(const float complex *chips, int n_chips,
     freq_acq_result_t normal, self_test;
     int rc_normal = freq_acq_fft_corr_one_mode(chips, n_chips, chip_rate,
                                                freq_min, freq_max, max_lag,
-                                               DESPREAD_PRN_NORMAL, &normal);
+                                               DESPREAD_PRN_NORMAL,
+                                               coarse_l, step_hz, &normal);
     int rc_self = freq_acq_fft_corr_one_mode(chips, n_chips, chip_rate,
                                              freq_min, freq_max, max_lag,
                                              DESPREAD_PRN_SELF_TEST,
-                                             &self_test);
+                                             coarse_l, step_hz, &self_test);
 
     if (rc_normal != 0 && rc_self != 0)
         return -1;
@@ -816,4 +820,24 @@ int freq_acq_fft_corr(const float complex *chips, int n_chips,
          despread_prn_mode_name(result->prn_mode),
          (double)result->confidence);
     return 0;
+}
+
+int freq_acq_fft_corr(const float complex *chips, int n_chips,
+                      float chip_rate,
+                      float freq_min, float freq_max,
+                      int max_lag,
+                      freq_acq_result_t *result)
+{
+    return fft_corr_both_modes(chips, n_chips, chip_rate, freq_min, freq_max,
+                               max_lag, FFTC_COARSE_L, FFTC_STEP_HZ, result);
+}
+
+int freq_acq_fft_corr_long(const float complex *chips, int n_chips,
+                           float chip_rate,
+                           float freq_min, float freq_max,
+                           int max_lag,
+                           freq_acq_result_t *result)
+{
+    return fft_corr_both_modes(chips, n_chips, chip_rate, freq_min, freq_max,
+                               max_lag, FFTC_LONG_L, FFTC_LONG_STEP_HZ, result);
 }

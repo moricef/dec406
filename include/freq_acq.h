@@ -108,4 +108,17 @@ int freq_acq_fft_corr(const float complex *chips, int n_chips,
                       int max_lag,
                       freq_acq_result_t *result);
 
+/**
+ * @brief Same search with a 4096-chip coarse correlation and a 3 Hz step.
+ *
+ * About 6 dB more coarse gain than freq_acq_fft_corr, at about twice its
+ * cost. Meant as a second attempt when freq_acq_fft_corr rejects a burst:
+ * weak satellite (1544 MHz) bursts that the 1024-chip stage misses.
+ */
+int freq_acq_fft_corr_long(const float complex *chips, int n_chips,
+                           float chip_rate,
+                           float freq_min, float freq_max,
+                           int max_lag,
+                           freq_acq_result_t *result);
+
 #endif /* FREQ_ACQ_H */

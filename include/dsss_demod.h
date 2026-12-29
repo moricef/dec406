@@ -79,4 +79,9 @@ int dsss_receive_burst_info(const float complex *ota_buffer,
                             despread_prn_mode_t *prn_mode,
                             dec406_dsss_info_t *info);
 
+/* Enables the 4096-chip second acquisition attempt (off by default). It
+ * recovers weak satellite downlink (1544 MHz) bursts, but a burst that fails
+ * then costs about five times more. Set once, before any decoding thread. */
+void dsss_set_long_acquisition(int enable);
+
 #endif /* DSSS_DEMOD_H */

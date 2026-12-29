@@ -111,22 +111,35 @@ static void acq_lowpass(float complex *samples, size_t n,
     }
 }
 
-static int acquire_sgb_prn(const float complex *chips, int n_chips,
-                           float chip_rate, int max_lag,
-                           float conf_min, freq_acq_result_t *acq)
+typedef int (*fft_corr_fn)(const float complex *, int, float, float, float,
+                           int, freq_acq_result_t *);
+
+static int g_long_acquisition = 0;
+
+void dsss_set_long_acquisition(int enable)
 {
-    int rc = freq_acq_fft_corr(chips, n_chips, chip_rate,
-                               -ACQ_FAST_RANGE_HZ, ACQ_FAST_RANGE_HZ,
-                               max_lag, acq);
-    if (rc == 0 && acq->confidence >= conf_min) {
-        DIAG("[dsss_demod] acquisition accepted in +/-%.0f Hz window\n",
-             (double)ACQ_FAST_RANGE_HZ);
+    g_long_acquisition = enable != 0;
+}
+
+/* +/-8 kHz, then the outer bands to +/-16 kHz. Keeps the best result in acq. */
+static int acquire_sgb_pass(fft_corr_fn corr, const char *name,
+                            const float complex *chips, int n_chips,
+                            float chip_rate, int max_lag,
+                            float conf_min, freq_acq_result_t *acq)
+{
+    freq_acq_result_t r;
+    int rc = corr(chips, n_chips, chip_rate,
+                  -ACQ_FAST_RANGE_HZ, ACQ_FAST_RANGE_HZ, max_lag, &r);
+    if (rc == 0 && r.confidence > acq->confidence) *acq = r;
+    if (rc == 0 && r.confidence >= conf_min) {
+        DIAG("[dsss_demod] %s acquisition accepted in +/-%.0f Hz window\n",
+             name, (double)ACQ_FAST_RANGE_HZ);
         return 0;
     }
 
-    DIAG("[dsss_demod] acquisition widening to +/-%.0f Hz "
-         "(first freq=%.0f Hz conf=%.1f, prn=%s, need >=%.1f)\n",
-         (double)ACQ_WIDE_RANGE_HZ,
+    DIAG("[dsss_demod] %s acquisition widening to +/-%.0f Hz "
+         "(best freq=%.0f Hz conf=%.1f, prn=%s, need >=%.1f)\n",
+         name, (double)ACQ_WIDE_RANGE_HZ,
          (double)acq->freq_hz, (double)acq->confidence,
          despread_prn_mode_name(acq->prn_mode),
          (double)conf_min);
@@ -134,20 +147,36 @@ static int acquire_sgb_prn(const float complex *chips, int n_chips,
     /* Only the two outer bands: the centre has just been searched. */
     const float lo[2] = { -ACQ_WIDE_RANGE_HZ, ACQ_FAST_RANGE_HZ };
     for (int b = 0; b < 2; b++) {
-        freq_acq_result_t r;
-        rc = freq_acq_fft_corr(chips, n_chips, chip_rate, lo[b],
-                               lo[b] + ACQ_WIDE_RANGE_HZ - ACQ_FAST_RANGE_HZ,
-                               max_lag, &r);
+        rc = corr(chips, n_chips, chip_rate, lo[b],
+                  lo[b] + ACQ_WIDE_RANGE_HZ - ACQ_FAST_RANGE_HZ,
+                  max_lag, &r);
         if (rc != 0) continue;
         if (r.confidence > acq->confidence) *acq = r;
         if (r.confidence >= conf_min) {
-            DIAG("[dsss_demod] acquisition accepted in +/-%.0f Hz window\n",
-                 (double)ACQ_WIDE_RANGE_HZ);
+            DIAG("[dsss_demod] %s acquisition accepted in +/-%.0f Hz window\n",
+                 name, (double)ACQ_WIDE_RANGE_HZ);
             return 0;
         }
     }
-
     return -1;
+}
+
+/* 1024-chip search first; the 4096-chip one only when it fails, so strong
+ * bursts cost nothing more and weak satellite bursts still get acquired. */
+static int acquire_sgb_prn(const float complex *chips, int n_chips,
+                           float chip_rate, int max_lag,
+                           float conf_min, freq_acq_result_t *acq)
+{
+    acq->confidence = -1.0f;
+    if (acquire_sgb_pass(freq_acq_fft_corr, "short", chips, n_chips,
+                         chip_rate, max_lag, conf_min, acq) == 0)
+        return 0;
+    if (!g_long_acquisition)
+        return -1;
+    /* Confidences of the two lengths are not on the same scale. */
+    acq->confidence = -1.0f;
+    return acquire_sgb_pass(freq_acq_fft_corr_long, "long", chips, n_chips,
+                            chip_rate, max_lag, conf_min, acq);
 }
 
 /* In-place NCO carrier wipeoff at sample rate. */
