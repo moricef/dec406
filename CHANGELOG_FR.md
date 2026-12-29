@@ -1,5 +1,25 @@
 # Changelog - dec406_v10.2
 
+## Version 10.5 - 2026-12-29 - SGB évanouies et satellite, SGB plus rapide, somme de contrôle
+
+- SGB : salves à sauts de phase après un évanouissement récupérées quand la
+  parité BCH donne un mot exact (`src/sgb_recover.c`) ; trames récupérées
+  signalées.
+- SGB : acquisition environ 2,5 fois plus rapide (une seule corrélation du
+  préambule, spectre décalé au lieu d'une FFT par fréquence, FFT radix-4 à
+  table ; une salve réelle en 6,8 s au lieu de 17,1 s sur Raspberry Pi 4).
+- SGB sur le downlink satellite 1544 MHz : seconde acquisition sur 4096 puces
+  quand celle sur 1024 échoue, activée par `dec406_scan` au-dessus de 1 GHz et
+  par `dec406_iq -L` ; `dec406_iq` balaie toutes les 0,20 s. Sur les captures
+  F4KLO, 32 salves décodées au lieu de 10.
+- Somme de contrôle d'enregistrement C/S G.005 (5 caractères) sous le Hex ID et
+  dans les événements JSON `frame` ; TAC 65535 / 65534 libellés balise système
+  de calibration / QMS ; Vessel ID de type 111 affiché avec ses 44 bits.
+- `dec406_scan` : version Windows, `--stop-on-eof`, `--mail-config`,
+  `--alert-delivery json` ; archives portables arm64 et armv7.
+- `dec406-web` : collecteur SQLite et page en direct (stations, réceptions,
+  balises, carte, fiches, alarme), intégrable en composants.
+
 ## Version 10.4 - 2026-12-18 - Sortie structurée, alertes, JSON, binaires portables
 
 - Résultats structurés (`include/dec406_result.h`) remplis par les décodeurs

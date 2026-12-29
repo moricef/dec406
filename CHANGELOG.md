@@ -1,5 +1,24 @@
 # Changelog - dec406_v10.2
 
+## Version 10.5 - 2026-12-29 - Faded and satellite SGB bursts, faster SGB, checksum
+
+- SGB: bursts with phase slips after a fade are recovered when the BCH parity
+  gives an exact codeword (`src/sgb_recover.c`); recovered frames are labelled.
+- SGB: acquisition about 2.5x faster (one preamble correlation, a shifted
+  spectrum instead of one FFT per frequency, table-driven radix-4 FFT; a real
+  burst takes 6.8 s instead of 17.1 s on a Raspberry Pi 4).
+- SGB on the 1544 MHz satellite downlink: a 4096-chip second acquisition when
+  the 1024-chip one fails, enabled by `dec406_scan` above 1 GHz and by
+  `dec406_iq -L`; `dec406_iq` scans every 0.20 s. On the F4KLO captures,
+  32 bursts decoded instead of 10.
+- C/S G.005 five-character registration checksum printed under the Hex ID and
+  in JSON `frame` events; TAC 65535 / 65534 labelled as calibration / QMS
+  system beacons; vessel ID type 111 shown with its 44 bits.
+- `dec406_scan`: Windows build, `--stop-on-eof`, `--mail-config`,
+  `--alert-delivery json`; portable arm64 and armv7 archives.
+- `dec406-web`: SQLite collector and live page (stations, receptions,
+  beacons, map, beacon cards, alarm), embeddable as components.
+
 ## Version 10.4 - 2026-12-18 - Structured results, alerts, JSON, portable binaries
 
 - Structured results (`include/dec406_result.h`) filled by the decoders and

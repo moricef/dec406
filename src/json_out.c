@@ -26,7 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DEC406_VERSION "10.4"
+#define DEC406_VERSION "10.5"
 #define LINE_MAX_BYTES 4096
 #ifdef _WIN32
 #define OPEN_EXTRA (_O_BINARY | _O_NOINHERIT)
