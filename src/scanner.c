@@ -368,21 +368,37 @@ static void fgb_fill_repairs(dec406_reception_t *rx) {
 }
 
 
-/* FGB IQ recording, enabled by DEC406_FGB_IQ_DIR: every burst that is not an
- * orbitography frame, and the first frame of each Hex ID, are written as
- * SigMF ci16 at about 51.2 kS/s, carrier wiped off to 0 Hz. Only the FGB
- * decode worker calls this. */
+/* FGB IQ recording, enabled by DEC406_FGB_IQ_DIR: bursts that are not
+ * orbitography frames, and the first frame of each Hex ID, at most
+ * FGB_IQ_PER_DAY per Hex ID and UTC day, are written as SigMF ci16 at about
+ * 51.2 kS/s, carrier wiped off to 0 Hz. Only the FGB decode worker calls this. */
 #define FGB_IQ_OUT_RATE 51200.0
 #define FGB_IQ_SEEN_MAX 1024
+#define FGB_IQ_PER_DAY 10
 
-static char fgb_iq_seen[FGB_IQ_SEEN_MAX][24];
+static struct { char hex[24]; long day; int n; } fgb_iq_seen[FGB_IQ_SEEN_MAX];
 static int fgb_iq_nseen;
 
-static int fgb_iq_first_sighting(const char *hex) {
-    for (int i = 0; i < fgb_iq_nseen; i++)
-        if (strcmp(fgb_iq_seen[i], hex) == 0) return 0;
-    if (fgb_iq_nseen < FGB_IQ_SEEN_MAX)
-        snprintf(fgb_iq_seen[fgb_iq_nseen++], sizeof fgb_iq_seen[0], "%s", hex);
+static int fgb_iq_wanted(const dec406_result_t *r, time_t t) {
+    long day = (long)(t / 86400);
+    int i;
+    for (i = 0; i < fgb_iq_nseen; i++)
+        if (strcmp(fgb_iq_seen[i].hex, r->hex_id) == 0) break;
+    if (i == fgb_iq_nseen) {
+        if (fgb_iq_nseen == FGB_IQ_SEEN_MAX) return 0;
+        fgb_iq_nseen++;
+        snprintf(fgb_iq_seen[i].hex, sizeof fgb_iq_seen[i].hex, "%s", r->hex_id);
+        fgb_iq_seen[i].day = day;
+        fgb_iq_seen[i].n = 1;
+        return 1;
+    }
+    if (r->orbitography) return 0;
+    if (fgb_iq_seen[i].day != day) {
+        fgb_iq_seen[i].day = day;
+        fgb_iq_seen[i].n = 0;
+    }
+    if (fgb_iq_seen[i].n >= FGB_IQ_PER_DAY) return 0;
+    fgb_iq_seen[i].n++;
     return 1;
 }
 
@@ -519,7 +535,7 @@ static void decode_fgb_window(scanner_t *s, scanner_decode_job_t *job) {
         free(body);
         const char *iq_dir = getenv("DEC406_FGB_IQ_DIR");
         if (iq_dir && *iq_dir && rx.result.valid && rx.result.hex_id[0] &&
-            (fgb_iq_first_sighting(rx.result.hex_id) || !rx.result.orbitography))
+            fgb_iq_wanted(&rx.result, job->received_at.tv_sec))
             fgb_iq_record(s, job, &rx, iq_dir);
     } else if (rc == -2) {
         output_printf("  FGB burst — BCH FAIL\n");
