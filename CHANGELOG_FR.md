@@ -1,5 +1,12 @@
 # Changelog - dec406_v10.2
 
+## En cours (après 10.5) - enregistrement des salves FGB
+
+- `dec406_scan` : avec `DEC406_FGB_IQ_DIR`, les salves FGB qui ne sont pas des
+  orbitographies, et la première trame de chaque Hex ID, sont gardées en SigMF
+  ci16 à environ 51,2 kS/s, porteuse à 0 Hz (~140 ko par salve), au plus 10 par
+  Hex ID et par jour UTC.
+
 ## Version 10.5 - 2026-12-29 - SGB évanouies et satellite, SGB plus rapide, somme de contrôle
 
 - SGB : salves à sauts de phase après un évanouissement récupérées quand la

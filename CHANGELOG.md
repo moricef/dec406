@@ -1,5 +1,12 @@
 # Changelog - dec406_v10.2
 
+## Unreleased (after 10.5) - FGB burst recording
+
+- `dec406_scan`: with `DEC406_FGB_IQ_DIR` set, FGB bursts that are not
+  orbitography frames, and the first frame of each Hex ID, are saved as SigMF
+  ci16 at about 51.2 kS/s with the carrier at 0 Hz (~140 kB a burst), at most
+  10 per Hex ID and UTC day.
+
 ## Version 10.5 - 2026-12-29 - Faded and satellite SGB bursts, faster SGB, checksum
 
 - SGB: bursts with phase slips after a fade are recovered when the BCH parity
